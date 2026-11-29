@@ -4,12 +4,12 @@ import { canonicalize } from "./synonyms.ts";
 /**
  * 把模型（或 API 调用方）给出的「任务指代」解析成一条具体任务。
  *
- * 用户不会按标题逐字说话：「牛奶盒退掉」可能被说成「退掉牛奶盒」，「买土豆」可能被说成
- * 「买马铃薯」。所以解析顺序是：全 id → 短 id → 展示编号 → 学来的别名 → 归一后精确匹配
- * → 相似度匹配。只有唯一且明显领先的候选才会直接命中；有多个相近候选就返回 ambiguous，
- * 让智能体反问用户。`via` 记录命中的依据，方便在「靠相似度猜中」时把说法学成别名。
+ * 语序与用词本来应该由提示词约束（标题按「状语 + 动词 + 宾语」写，引用任务时用编号或原标题），
+ * 但模型和用户都会跑偏，所以这里保留一层确定性的兜底解析：
+ * 全 id → 短 id → 展示编号 → 归一后标题 → 相似度。只有唯一且明显领先的候选才会直接命中；
+ * 有多个相近候选就返回 ambiguous，让智能体反问用户。
  */
-export type MatchVia = "id" | "short-id" | "ordinal" | "alias" | "title" | "similar";
+export type MatchVia = "id" | "short-id" | "ordinal" | "title" | "similar";
 
 export type TaskRef =
   | { kind: "found"; task: Task; via: MatchVia }
@@ -82,11 +82,6 @@ function scoreTitle(title: string, wanted: string): number {
 const found = (task: Task, via: MatchVia): TaskRef => ({ kind: "found", task, via });
 const missing = (suggestions: Task[] = []): TaskRef => ({ kind: "missing", suggestions });
 
-/** 任务上是否记过这个说法（学来的别名）。 */
-function aliasMatches(task: Task, wanted: string): boolean {
-  return (task.aliases ?? []).some((alias) => normalizeTitle(alias) === wanted);
-}
-
 export function resolveTaskRef(
   tasks: Task[],
   raw: string,
@@ -121,11 +116,6 @@ export function resolveTaskRef(
   const sameTitle = tasks.filter((task) => normalizeTitle(task.title) === wanted);
   if (sameTitle.length === 1) return found(sameTitle[0], "title");
   if (sameTitle.length > 1) return { kind: "ambiguous", candidates: sameTitle };
-
-  // 学来的别名：用户之前确认过的说法，比相似度更可信。
-  const aliased = tasks.filter((task) => aliasMatches(task, wanted));
-  if (aliased.length === 1) return found(aliased[0], "alias");
-  if (aliased.length > 1) return { kind: "ambiguous", candidates: aliased };
 
   // 相似度的判定规则抽成一个函数，词法分和语义分都要过同一套阈值。
   const pick = (scored: { task: Task; score: number }[]): TaskRef => {

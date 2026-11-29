@@ -8,6 +8,8 @@ import type { Task } from "../shared/task.ts";
 import { createAgent, maxToolRounds, type Agent } from "./agent.ts";
 import { createSemanticScorer, type Embedder, type SemanticScorer } from "./embeddings.ts";
 import type { ModelChat, ModelRequest } from "./model.ts";
+import { createJsonSynonymStore, type SynonymStore } from "./synonym-store.ts";
+import { setLearnedSynonyms } from "./synonyms.ts";
 import { createJsonTaskStore, type TaskStore } from "./task-store.ts";
 
 interface ScriptStep {
@@ -40,13 +42,29 @@ async function setup(
   t: TestContext,
   steps: ScriptStep[],
   options: { now?: () => Date; scorer?: SemanticScorer } = {},
-): Promise<{ agent: Agent; store: TaskStore; requests: ModelRequest[] }> {
+): Promise<{
+  agent: Agent;
+  store: TaskStore;
+  requests: ModelRequest[];
+  synonyms: SynonymStore;
+}> {
   const directory = await mkdtemp(join(tmpdir(), "todo-agent-"));
   t.after(() => rm(directory, { recursive: true, force: true }));
   const store = createJsonTaskStore(join(directory, "tasks.json"));
+  const synonyms = createJsonSynonymStore(join(directory, "synonyms.json"));
+  // 学到的近义词是模块级状态，每个用例开始和结束都清空，避免互相污染。
+  setLearnedSynonyms([]);
+  t.after(() => setLearnedSynonyms([]));
+
   const { chat, requests } = scriptedChat(steps);
-  const agent = createAgent({ tasks: store, chat, now: options.now, scorer: options.scorer });
-  return { agent, store, requests };
+  const agent = createAgent({
+    tasks: store,
+    chat,
+    now: options.now,
+    scorer: options.scorer,
+    synonyms,
+  });
+  return { agent, store, requests, synonyms };
 }
 
 function toolMessages(request: ModelRequest | undefined): string {
@@ -356,31 +374,49 @@ test("模型没调工具时只回文字；模型失败和缺密钥都给友好�
   assert.doesNotMatch(failed, /ECONNRESET/);
 });
 
-test("靠相似度猜中后会把用户说法记成别名，下次直接命中", async (t) => {
-  const { agent, store, requests } = await setup(
-    t,
-    [
-      { calls: [{ name: "add_task", args: { title: "牛奶盒退掉" } }] },
-      { content: "记好了。" },
-      { calls: [{ name: "set_task_done", args: { tasks: ["退掉牛奶盒"] } }] },
-      { content: "已标记完成。" },
-      { calls: [{ name: "update_task", args: { task: "退掉牛奶盒", due_date: "2026-03-09" } }] },
-      { content: "截止日期改成 3 月 9 日了。" },
-    ],
-    { now: fixedNow },
-  );
+test("用户换个词说、确认后记住近义词，下次直接对上", async (t) => {
+  const { agent, store, synonyms } = await setup(t, [
+    { calls: [{ name: "add_task", args: { title: "买退烧药" } }] },
+    { content: "记好了。" },
+    // 还没学过近义词：字面完全对不上，工具只能给候选
+    { calls: [{ name: "set_task_done", args: { tasks: ["布洛芬"] } }] },
+    { content: "清单里没有「布洛芬」，你是指「买退烧药」吗？" },
+    // 用户确认后，把「布洛芬」记成「退烧药」这个标准说法
+    { calls: [{ name: "learn_synonym", args: { from: "布洛芬", to: "退烧药" } }] },
+    { content: "记住了。" },
+    // 之后再说「布洛芬」就能直接对上
+    { calls: [{ name: "set_task_done", args: { tasks: ["布洛芬"] } }] },
+    { content: "已把「买退烧药」标记为完成。" },
+  ]);
 
-  await agent.reply([{ role: "user", content: "记一条牛奶盒退掉" }]);
-  await agent.reply([{ role: "user", content: "退掉牛奶盒了" }]);
-  // 第一次是靠相似度猜中的，顺手把这个说法记下来。
-  assert.deepEqual(store.list()[0].aliases, ["退掉牛奶盒"]);
-  assert.match(toolMessages(requests.at(-1)), /memorized/);
+  await agent.reply([{ role: "user", content: "记一条买退烧药" }]);
 
-  await agent.reply([{ role: "user", content: "把退掉牛奶盒的截止日期改成 3 月 9 日" }]);
-  assert.equal(store.list()[0].dueDate, "2026-03-09");
-  // 第二次是直接按别名命中，不需要再猜一遍。
-  assert.doesNotMatch(toolMessages(requests.at(-1)), /没有完全匹配/);
-  assert.deepEqual(store.list()[0].aliases, ["退掉牛奶盒"]);
+  const first = await agent.reply([{ role: "user", content: "布洛芬买好了" }]);
+  assert.equal(store.list()[0].done, false);
+  assert.match(first, /买退烧药/);
+
+  await agent.reply([{ role: "user", content: "对，布洛芬就是退烧药" }]);
+  assert.deepEqual(synonyms.list(), [{ from: "布洛芬", to: "退烧药" }]);
+
+  await agent.reply([{ role: "user", content: "布洛芬买好了" }]);
+  assert.equal(store.list()[0].done, true, "学到近义词之后应该直接命中");
+});
+
+test("learn_synonym 只接受用户说过的词和清单里真实存在的写法", async (t) => {
+  const { agent, synonyms } = await setup(t, [
+    { calls: [{ name: "add_task", args: { title: "买土豆" } }] },
+    { content: "记好了。" },
+    // from 没在用户这句话里出现
+    { calls: [{ name: "learn_synonym", args: { from: "洋芋", to: "土豆" } }] },
+    // to 不在任何任务标题里
+    { calls: [{ name: "learn_synonym", args: { from: "西红柿", to: "番茄" } }] },
+    { content: "这两个都没记。" },
+  ]);
+
+  await agent.reply([{ role: "user", content: "记一条买土豆" }]);
+  await agent.reply([{ role: "user", content: "洋芋和西红柿都记一下" }]);
+
+  assert.deepEqual(synonyms.list(), []);
 });
 
 test("开启语义层后能补上表外同义词，但不会推翻词法已有的判定", async (t) => {

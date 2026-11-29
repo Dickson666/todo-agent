@@ -9,6 +9,7 @@ import {
   type ModelMessage,
 } from "./model.ts";
 import { buildSystemPrompt } from "./prompt.ts";
+import type { SynonymStore } from "./synonym-store.ts";
 import { TaskStoreError, type TaskStore } from "./task-store.ts";
 
 // 一次用户消息最多允许几轮「模型 → 工具 → 模型」往返，防止模型反复调用工具停不下来。
@@ -27,6 +28,8 @@ export interface AgentOptions {
    * 开了之后也只作为候选分数参与，命中与否仍由 task-ref.ts 的阈值和反问规则决定。
    */
   scorer?: SemanticScorer;
+  /** 学到的近义词表；不传就没法用 learn_synonym 记新词。 */
+  synonyms?: SynonymStore;
   now?: () => Date;
 }
 
@@ -34,14 +37,27 @@ export interface Agent {
   reply(messages: ChatMessage[]): Promise<string>;
 }
 
-export function createAgent({ tasks, chat, scorer, now = () => new Date() }: AgentOptions): Agent {
+export function createAgent({
+  tasks,
+  chat,
+  scorer,
+  synonyms,
+  now = () => new Date(),
+}: AgentOptions): Agent {
   const runChat = chat ?? createModelChat();
   const semanticScorer = scorer ?? createSemanticScorerFromEnv();
 
   return {
     async reply(messages) {
       try {
-        return await converse(messages, runChat, tasks, localDateString(now()), semanticScorer);
+        return await converse(
+          messages,
+          runChat,
+          tasks,
+          localDateString(now()),
+          semanticScorer,
+          synonyms,
+        );
       } catch (error) {
         console.error("[agent] 处理对话失败", error);
         return describeFailure(error);
@@ -56,12 +72,17 @@ async function converse(
   tasks: TaskStore,
   today: string,
   scorer: SemanticScorer | undefined,
+  synonyms: SynonymStore | undefined,
 ): Promise<string> {
   const conversation: ModelMessage[] = [
     { role: "system", content: buildSystemPrompt(tasks.list(), today) },
     ...toModelMessages(messages),
   ];
-  const runner = createToolRunner(tasks, today, { scorer });
+  const runner = createToolRunner(tasks, today, {
+    scorer,
+    synonyms,
+    userText: messages.at(-1)?.content ?? "",
+  });
   let changed = false;
   let listed = false;
 

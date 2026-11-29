@@ -21,23 +21,24 @@ npm run dev
 
 ## 代码入口
 
-| 文件                                           | 用途                                                         |
-| ---------------------------------------------- | ------------------------------------------------------------ |
-| [src/App.tsx](src/App.tsx)                     | 聊天界面，发送当前页面的对话历史并显示回复                   |
-| [src/TaskPanel.tsx](src/TaskPanel.tsx)         | 右侧清单面板：按待处理优先排序，可直接勾选完成               |
-| [shared/task.ts](shared/task.ts)               | 任务模型与展示规则，服务端和前端共用排序、日期与清单格式     |
-| [server/index.ts](server/index.ts)             | 接入智能体与任务存储，启动服务                               |
-| [server/agent.ts](server/agent.ts)             | 智能体主循环：注入清单快照、执行工具调用、组装回复           |
-| [server/prompt.ts](server/prompt.ts)           | 系统提示词：今天的日期、当前清单、工具说明与工作原则         |
-| [server/agent-tools.ts](server/agent-tools.ts) | 五个工具的 JSON Schema 与执行器（增删改查、校验、级联）      |
-| [server/task-ref.ts](server/task-ref.ts)       | 指代解析：id、编号、学来的别名、归一标题、相似度；歧义则反问 |
-| [server/synonyms.ts](server/synonyms.ts)       | 任务名的同义说法与口头语归一，让「买马铃薯」对上「买土豆」   |
-| [server/embeddings.ts](server/embeddings.ts)   | 可选的语义匹配层：默认关闭，embedding 只作候选打分           |
-| [server/model.ts](server/model.ts)             | 服务端 DeepSeek 客户端与模型配置（懒加载）                   |
-| [server/tasks.ts](server/tasks.ts)             | 任务 API 的输入校验和 HTTP 响应                              |
-| [server/app.ts](server/app.ts)                 | 接收对话历史，调用智能体并挂载任务 API                       |
-| [server/task-store.ts](server/task-store.ts)   | 读写本地 JSON 任务清单（含原子批量修改与子任务级联）         |
-| [server/openapi.yaml](server/openapi.yaml)     | 任务请求和响应的完整定义                                     |
+| 文件                                               | 用途                                                              |
+| -------------------------------------------------- | ----------------------------------------------------------------- |
+| [src/App.tsx](src/App.tsx)                         | 聊天界面，发送当前页面的对话历史并显示回复                        |
+| [src/TaskPanel.tsx](src/TaskPanel.tsx)             | 右侧清单面板：按待处理优先排序，可直接勾选完成                    |
+| [shared/task.ts](shared/task.ts)                   | 任务模型与展示规则，服务端和前端共用排序、日期与清单格式          |
+| [server/index.ts](server/index.ts)                 | 接入智能体与任务存储，启动服务                                    |
+| [server/agent.ts](server/agent.ts)                 | 智能体主循环：注入清单快照、执行工具调用、组装回复                |
+| [server/prompt.ts](server/prompt.ts)               | 系统提示词：今天的日期、当前清单、工具说明与工作原则              |
+| [server/agent-tools.ts](server/agent-tools.ts)     | 六个工具的 JSON Schema 与执行器（增删改查、学近义词、校验、级联） |
+| [server/task-ref.ts](server/task-ref.ts)           | 指代解析：id、编号、归一标题、相似度；歧义则反问                  |
+| [server/synonyms.ts](server/synonyms.ts)           | 同义说法归一：内置表 + 学到的近义词，口头语与语序容错             |
+| [server/synonym-store.ts](server/synonym-store.ts) | 学到的近义词落盘（data/synonyms.json），写入前做冲突检查          |
+| [server/embeddings.ts](server/embeddings.ts)       | 可选的语义匹配层：默认关闭，embedding 只作候选打分                |
+| [server/model.ts](server/model.ts)                 | 服务端 DeepSeek 客户端与模型配置（懒加载）                        |
+| [server/tasks.ts](server/tasks.ts)                 | 任务 API 的输入校验和 HTTP 响应                                   |
+| [server/app.ts](server/app.ts)                     | 接收对话历史，调用智能体并挂载任务 API                            |
+| [server/task-store.ts](server/task-store.ts)       | 读写本地 JSON 任务清单（含原子批量修改与子任务级联）              |
+| [server/openapi.yaml](server/openapi.yaml)         | 任务请求和响应的完整定义                                          |
 
 ## 手动验证接口
 
@@ -63,6 +64,17 @@ curl -sS http://127.0.0.1:3000/api/tasks
 ```
 
 首次创建任务时，服务会在项目根目录创建 `data/tasks.json`。这些任务会保留到下次启动，浏览器中的聊天记录则会在刷新后清空。
+
+## 会学近义词
+
+「土豆」和「马铃薯」是同一个词，但字面上毫无关系。内置同义词表覆盖了常见说法；表外的说法由智能体在对话里学：
+
+1. 用户说「布洛芬买好了」，清单里只有「买退烧药」，智能体反问「你是指「买退烧药」吗？」；
+2. 用户确认后，智能体调用 `learn_synonym({from:"布洛芬", to:"退烧药"})`；
+3. 服务端校验「布洛芬」确实出现在用户这句话里、「退烧药」确实出现在某条任务标题里，才写进 `data/synonyms.json`；
+4. 之后任何任务里的「布洛芬」和「退烧药」都按同一个词处理，重启也保留。
+
+规则：一个词只能有一种标准写法；时间、地点这类限定词不允许记成同义词（否则会把两条不同的任务混成一条）。
 
 ## 可选：语义匹配（默认关闭）
 

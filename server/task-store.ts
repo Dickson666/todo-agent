@@ -20,7 +20,6 @@ const storedTask = z.looseObject({
   effort: effortSchema.optional(),
   dueDate: dueDateSchema.optional(),
   parentId: z.string().optional(),
-  aliases: z.array(z.string()).optional(),
 });
 const taskList = z.array(storedTask);
 
@@ -40,18 +39,9 @@ export interface TaskChanges {
   effort?: Effort | null;
   dueDate?: string | null;
   parentId?: string | null;
-  aliases?: string[] | null;
 }
 
-const changedFields = [
-  "title",
-  "done",
-  "priority",
-  "effort",
-  "dueDate",
-  "parentId",
-  "aliases",
-] as const;
+const changedFields = ["title", "done", "priority", "effort", "dueDate", "parentId"] as const;
 
 export interface TaskStore {
   list(): Task[];

@@ -24,11 +24,6 @@ export interface Task {
   dueDate?: string;
   /** 父任务 id；有值时这是一条子任务。 */
   parentId?: string;
-  /**
-   * 用户自己用过的说法（学来的别名）。例如任务是「买牛奶」，用户之后说过「牛奶」并确认过，
-   * 这里就记下「牛奶」，下次直接命中，不必再靠相似度猜。
-   */
-  aliases?: string[];
 }
 
 export const priorityLabels: Record<Priority, string> = {

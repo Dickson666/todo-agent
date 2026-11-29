@@ -7,13 +7,9 @@ import {
   type Task,
 } from "../shared/task.ts";
 import type { SemanticScorer } from "./embeddings.ts";
-import {
-  describeTaskRef,
-  normalizeTitle,
-  resolveTaskRef,
-  type MatchVia,
-  type TaskRef,
-} from "./task-ref.ts";
+import type { SynonymStore } from "./synonym-store.ts";
+import { setLearnedSynonyms } from "./synonyms.ts";
+import { describeTaskRef, normalizeTitle, resolveTaskRef, type TaskRef } from "./task-ref.ts";
 import type { TaskChanges, TaskInput, TaskStore } from "./task-store.ts";
 
 /**
@@ -162,6 +158,29 @@ export const toolDefinitions: ToolDefinition[] = [
       },
     },
   },
+  {
+    type: "function",
+    function: {
+      name: "learn_synonym",
+      description:
+        "把用户这次用的说法记成清单里的标准叫法，以后同样的说法都能直接对上。只记「同一个词的两种叫法」（土豆/马铃薯、快递/包裹）；时间、地点这类限定词不要记。",
+      parameters: {
+        type: "object",
+        additionalProperties: false,
+        required: ["from", "to"],
+        properties: {
+          from: {
+            type: "string",
+            description: "用户这次说的词，必须出现在用户这句话里，例如「马铃薯」。",
+          },
+          to: {
+            type: "string",
+            description: "清单里用的标准说法，必须出现在现有任务标题里，例如「土豆」。",
+          },
+        },
+      },
+    },
+  },
 ];
 
 const clearWord = "none";
@@ -204,6 +223,11 @@ const listArgs = z.object({
   filter: z.enum(["all", "pending", "done", "today", "overdue"]).optional(),
 });
 
+const learnSynonymArgs = z.object({
+  from: z.string().min(1),
+  to: z.string().min(1),
+});
+
 const filterLabels: Record<string, string> = {
   all: "全部任务",
   pending: "未完成任务",
@@ -219,6 +243,10 @@ export interface ToolRunner {
 export interface ToolRunnerOptions {
   /** 可选的语义打分（embedding 层）。只有词法信号不够时才会用到。 */
   scorer?: SemanticScorer;
+  /** 学到的近义词表；不传就禁用 learn_synonym。 */
+  synonyms?: SynonymStore;
+  /** 用户这一轮的原话，用来校验「要学的说法」真的出自用户嘴里。 */
+  userText?: string;
 }
 
 export function createToolRunner(
@@ -228,6 +256,8 @@ export function createToolRunner(
 ): ToolRunner {
   const list = () => store.list();
   const scorer = options.scorer;
+  const synonyms = options.synonyms;
+  const userText = options.userText ?? "";
 
   /** 解析指代：先词法；词法不够时叠加语义分。语义层出错只记日志，不影响主流程。 */
   async function resolveRef(raw: string): Promise<TaskRef> {
@@ -387,18 +417,9 @@ export function createToolRunner(
     if (!updated) return fail(`「${target.task.title}」在处理过程中被删除了，请重新查看清单。`);
     // 只有真的改了标题才重新评估混淆风险，否则每次改截止日期都提醒一遍很烦。
     const warnings = changes.title === undefined ? [] : titleWarnings(list(), updated);
-    // 这次是靠相似度猜中的，而且没改标题，就把用户这个说法记成别名。
-    const learned =
-      target.via === "similar" && changes.title === undefined
-        ? rememberAlias(target.task.id, parsed.data.task)
-        : undefined;
     return ok(
       `已更新任务「${updated.title}」${warnings.length > 0 ? `（${warnings.join("；")}）` : ""}。`,
-      {
-        task: describe(updated),
-        ...(warnings.length > 0 ? { title_warnings: warnings } : {}),
-        ...(learned === undefined ? {} : { memorized: [learned] }),
-      },
+      { task: describe(updated), ...(warnings.length > 0 ? { title_warnings: warnings } : {}) },
     );
   }
 
@@ -412,12 +433,10 @@ export function createToolRunner(
     const done = parsed.data.done ?? true;
     const targets: Task[] = [];
     const warnings: string[] = [];
-    const resolutions: { id: string; raw: string; via: MatchVia }[] = [];
     for (const ref of refs) {
       const resolved = await resolveRef(ref);
       if (resolved.kind === "found") {
         if (!targets.some((task) => task.id === resolved.task.id)) targets.push(resolved.task);
-        resolutions.push({ id: resolved.task.id, raw: ref, via: resolved.via });
       } else {
         warnings.push(describeTaskRef(list(), resolved, ref));
       }
@@ -471,59 +490,13 @@ export function createToolRunner(
     if (result.skipped.length > 0) parts.push(result.skipped.join("；"));
     if (warnings.length > 0) parts.push(warnings.join(" "));
 
-    const learned = learnAliases(resolutions, result.changed);
     const outcome = ok(parts.join(" "), {
       applied: result.changed.map(describe),
       skipped: result.skipped,
-      ...(learned.length > 0 ? { memorized: learned } : {}),
     });
     // 都已经是目标状态、又没有任何指代问题时，这次工具调用其实没有改动清单。
     if (result.changed.length === 0) outcome.changed = false;
     return outcome;
-  }
-
-  /**
-   * 靠相似度猜中之后，把用户这次的说法记成那条任务的别名。
-   * 这样「用户自己的叫法」会被记住，下次同样的说法直接命中，不必再猜。
-   */
-  function rememberAlias(taskId: string, raw: string): string | undefined {
-    const phrase = raw.trim().slice(0, 40);
-    if (phrase.length < 2) return undefined;
-    const wanted = normalizeTitle(phrase);
-    if (wanted.length < 2) return undefined;
-
-    const tasks = list();
-    const task = tasks.find((item) => item.id === taskId);
-    if (!task) return undefined;
-    if (wanted === normalizeTitle(task.title)) return undefined;
-    if ((task.aliases ?? []).some((alias) => normalizeTitle(alias) === wanted)) return undefined;
-
-    // 这个说法已经是别的任务的标题或别名时就不学，免得自己制造新的歧义。
-    const taken = tasks.some(
-      (item) =>
-        item.id !== taskId &&
-        (normalizeTitle(item.title) === wanted ||
-          (item.aliases ?? []).some((alias) => normalizeTitle(alias) === wanted)),
-    );
-    if (taken) return undefined;
-
-    store.update(taskId, { aliases: [...(task.aliases ?? []), phrase].slice(-5) });
-    return phrase;
-  }
-
-  /** 只学「靠相似度猜中、并且这次真的改动了那条任务」的说法。 */
-  function learnAliases(
-    resolutions: { id: string; raw: string; via: MatchVia }[],
-    changed: Task[],
-  ): string[] {
-    const changedIds = new Set(changed.map((task) => task.id));
-    const learned: string[] = [];
-    for (const entry of resolutions) {
-      if (entry.via !== "similar" || !changedIds.has(entry.id)) continue;
-      const phrase = rememberAlias(entry.id, entry.raw);
-      if (phrase) learned.push(phrase);
-    }
-    return learned;
   }
 
   async function deleteTasks(args: Record<string, unknown>): Promise<ToolOutcome> {
@@ -578,6 +551,48 @@ export function createToolRunner(
     };
   }
 
+  /**
+   * 学一条近义词：用户说的「from」= 清单里的「to」。
+   * 只记同一个词的两种叫法；时间、地点这类限定词不要记，否则会把两条不同的任务混成一条。
+   */
+  function learnSynonym(args: Record<string, unknown>): ToolOutcome {
+    const parsed = learnSynonymArgs.safeParse(args);
+    if (!parsed.success) return fail(`参数无效：${describeInputError(parsed.error)}`);
+    if (!synonyms) return fail("服务端没有启用同义词库，这条先不记。");
+
+    const from = parsed.data.from.trim();
+    const to = parsed.data.to.trim();
+    const fromKey = normalizeTitle(from);
+    const toKey = normalizeTitle(to);
+
+    if (fromKey.length < 2 || toKey.length < 2) {
+      return fail("要记的两个词都至少要 2 个字。");
+    }
+    // 「from」必须是用户这句话里出现过的说法，避免模型凭印象编一个。
+    if (!normalizeTitle(userText).includes(fromKey)) {
+      return fail(`用户这句话里没有出现「${from}」，不要凭空记近义词。`);
+    }
+    // 「to」必须是清单里真实出现过的写法。
+    if (!list().some((task) => normalizeTitle(task.title).includes(toKey))) {
+      return fail(`清单里没有包含「${to}」的任务，先确认用户指的是哪一条。`);
+    }
+
+    const result = synonyms.add(from, to);
+    if (!result.ok) return fail(result.reason);
+    setLearnedSynonyms(synonyms.list());
+    return {
+      changed: false,
+      listed: false,
+      payload: {
+        ok: true,
+        message: result.added
+          ? `已记住「${from}」和「${to}」是同一种说法，以后都能直接对上。`
+          : `「${from}」已经记过是「${to}」了，不用重复记。`,
+        learned: result.pair,
+      },
+    };
+  }
+
   return {
     async execute(call) {
       const args = parseArguments(call.arguments);
@@ -593,6 +608,8 @@ export function createToolRunner(
           return deleteTasks(args.value);
         case "list_tasks":
           return listTasks(args.value);
+        case "learn_synonym":
+          return learnSynonym(args.value);
         default:
           return fail(
             `没有名为「${call.name}」的工具。可用工具：${toolDefinitions

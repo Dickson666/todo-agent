@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { Task } from "../shared/task.ts";
+import { setLearnedSynonyms } from "./synonyms.ts";
 import { normalizeTitle, resolveTaskRef } from "./task-ref.ts";
 
 function task(input: Partial<Task> & { id: string; title: string }): Task {
@@ -40,34 +41,24 @@ test("同义说法归一后命中的是同一件事", () => {
   assert.equal(normalizeTitle("买马铃薯"), normalizeTitle("买土豆"));
 });
 
-test("学来的别名优先于相似度，能直接解除歧义", () => {
-  // 「牛奶」同时出现在「买牛奶」和「牛奶盒退掉」里，本来是歧义。
-  assert.equal(resolveTaskRef(tasks, "牛奶").kind, "ambiguous");
+test("学到的近义词参与归一：内置表里没有的说法也能对上", (t) => {
+  t.after(() => setLearnedSynonyms([]));
+  const withTask = [task({ id: "ffff6666-6666-6666-6666-666666666666", title: "买退烧药" })];
 
-  const withAlias = tasks.map((item) =>
-    item.title === "买牛奶" ? { ...item, aliases: ["牛奶"] } : item,
-  );
-  const result = foundTitle(withAlias, "牛奶");
-  assert.equal(result.task.title, "买牛奶");
-  assert.equal(result.via, "alias");
+  // 没学过时，布洛芬和退烧药毫无字面关系。
+  assert.equal(resolveTaskRef(withTask, "布洛芬买好了").kind, "missing");
+
+  setLearnedSynonyms([{ from: "布洛芬", to: "退烧药" }]);
+  const result = foundTitle(withTask, "布洛芬买好了");
+  assert.equal(result.task.title, "买退烧药");
 });
 
-test("两条任务记了同一个别名时仍然反问，不猜", () => {
-  const conflicting = tasks.map((item) =>
-    item.title === "买牛奶" || item.title === "买土豆" ? { ...item, aliases: ["买菜"] } : item,
-  );
-  const result = resolveTaskRef(conflicting, "买菜");
-  assert.equal(result.kind, "ambiguous");
-});
-
-test("标题精确匹配优先于别名，避免别名改写原本的含义", () => {
-  const withAlias = [
-    task({ id: "eeee5555-5555-5555-5555-555555555555", title: "买牛奶", aliases: ["酸奶"] }),
-    task({ id: "ffff6666-6666-6666-6666-666666666666", title: "酸奶" }),
-  ];
-  const result = foundTitle(withAlias, "酸奶");
-  assert.equal(result.task.id, "ffff6666-6666-6666-6666-666666666666");
-  assert.equal(result.via, "title");
+test("学到的近义词是全局的，之后新建的任务也照样受用", (t) => {
+  t.after(() => setLearnedSynonyms([]));
+  setLearnedSynonyms([{ from: "洋芋", to: "土豆" }]);
+  // 反过来也成立：任务里写的是别名，用户说的是标准说法
+  const withAliasTitle = [task({ id: "eeee5555-5555-5555-5555-555555555555", title: "买洋芋" })];
+  assert.equal(foundTitle(withAliasTitle, "买土豆").task.title, "买洋芋");
 });
 
 test("确实对不上时给出最接近的候选，而不是硬凑一条", () => {
