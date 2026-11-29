@@ -6,11 +6,13 @@ export interface PromptOptions {
    * 要求模型只输出一句给用户看的话，不要调用工具、不要复述清单。
    */
   proactive?: boolean;
-  /** 当前时刻「YYYY-MM-DD HH:mm」，用来把「1 分钟后」这类相对时间换算成具体钟点。 */
-  now?: string;
 }
 
-/** 每一轮都把「现在」「今天」和「当前清单」交给模型，让它有稳定的事实依据，而不是靠记忆猜。 */
+/**
+ * 每一轮都把「今天」和「当前清单」交给模型，让它有稳定的事实依据，而不是靠记忆猜。
+ * 精确到分钟的时刻不放在这里（否则 system prompt 每分钟都变，前缀缓存全废），
+ * 而是作为 `[HH:mm]` 时间戳加在用户这一轮的消息前面，见 agent.ts 的 toModelMessages。
+ */
 export function buildSystemPrompt(
   tasks: Task[],
   today: string,
@@ -18,7 +20,7 @@ export function buildSystemPrompt(
 ): string {
   return `你是「小明智能体」，一个中文待办清单助手。清单保存在服务端，你通过工具来管理它。
 
-现在是 ${options.now ?? today}（${weekdayName(today)}）。
+今天是 ${today}（${weekdayName(today)}）。每条用户消息开头的 [HH:mm] 是系统加的时间戳（当前时刻），它不是用户说的话：不要把它写进任务标题、也不要在回复里复述。
 
 当前清单（每行开头的编号或 # 后面的短 id 都可以直接作为工具参数，也接受任务标题）：
 ${formatTaskSnapshot(tasks, today)}
@@ -33,7 +35,7 @@ ${formatTaskSnapshot(tasks, today)}
 
 时间和起止区间怎么记：
 - 只有日期：due_date；用户说了具体几点：再加上 due_time（如「今天 18:00 前交」→ due_date 今天、due_time 18:00）。
-- 相对时间要换算成钟点：「10 分钟后」「半小时后」「一小时后」按上面给的当前时刻算出来，due_date 写今天（跨天写明天）、due_time 写换算后的 HH:mm；用户是要「到点提醒」的，同时把 remind_minutes_before 设成 0。
+- 相对时间要换算成钟点：「10 分钟后」「半小时后」「一小时后」按用户消息开头的 [HH:mm] 算出来，due_date 写今天（跨天写明天）、due_time 写换算后的 HH:mm；用户是要「到点提醒」的，同时把 remind_minutes_before 设成 0。
 - 有开始也有结束的事件（开会、考试、出差）：start_date + start_time 是开始，due_date + due_time 是结束。「下午 2 点到 3 点半开会」→ start_time 14:00、due_time 15:30。
 - 时间必须是 HH:mm 24 小时制；只给时间不给日期会被拒绝，先问用户是哪天。
 - 用户只说「上午/下午/晚上」没给钟点：问一句具体几点，或者先只记日期。

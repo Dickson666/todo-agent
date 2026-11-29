@@ -90,9 +90,9 @@ async function converse(
   const conversation: ModelMessage[] = [
     {
       role: "system",
-      content: buildSystemPrompt(tasks.list(), today, { ...options, now: formatMoment(at) }),
+      content: buildSystemPrompt(tasks.list(), today, options),
     },
-    ...toModelMessages(messages),
+    ...toModelMessages(messages, at),
   ];
   const runner = createToolRunner(tasks, today, {
     scorer,
@@ -138,17 +138,24 @@ async function converse(
   return withBoard("", showBoard(), tasks, today);
 }
 
-/** 用户能看到的消息最多这么多条、每条最多这么长，避免把整段历史塞进模型。 */
-function toModelMessages(messages: ChatMessage[]): ModelMessage[] {
-  return messages.slice(-maxHistoryMessages).map((message) => ({
-    role: message.role,
-    // 历史里的清单是服务端拼上去的，发给模型前去掉，否则它会照着这个格式自己再画一遍。
-    content: stripBoard(
+/**
+ * 用户能看到的消息最多这么多条、每条最多这么长，避免把整段历史塞进模型。
+ * 最新那条用户消息前面加 [HH:mm] 时间戳：模型要靠它把「10 分钟后」换算成具体钟点。
+ * 历史消息不带时间戳——服务端只知道「现在」，给旧消息打时间戳就是撒谎。
+ */
+function toModelMessages(messages: ChatMessage[], at: Date): ModelMessage[] {
+  const recent = messages.slice(-maxHistoryMessages);
+  const stamp = `[${formatMoment(at).slice(11)}]`;
+  return recent.map((message, index) => {
+    const clipped =
       message.content.length > maxMessageChars
         ? message.content.slice(0, maxMessageChars) + "…"
-        : message.content,
-    ),
-  }));
+        : message.content;
+    // 历史里的清单是服务端拼上去的，发给模型前去掉，否则它会照着这个格式自己再画一遍。
+    const content = stripBoard(clipped);
+    const isLatest = index === recent.length - 1 && message.role === "user";
+    return { role: message.role, content: isLatest ? `${stamp} ${content}` : content };
+  });
 }
 
 /** 去掉回复里由服务端追加的清单块（以 📋 开头的那段）。 */
@@ -157,9 +164,14 @@ function stripBoard(text: string): string {
   return marker >= 0 ? text.slice(0, marker).trim() : text;
 }
 
+/** 模型偶尔会把 [HH:mm] 时间戳抄进回复，去掉。 */
+function stripTimestamp(text: string): string {
+  return text.replace(/^\s*\[\d{2}:\d{2}\]\s*/, "");
+}
+
 function withBoard(text: string, showBoard: boolean, tasks: TaskStore, today: string): string {
-  // 模型偶尔会自己照着历史画一遍清单，这里先把它画的删掉，清单只由服务端追加。
-  const cleaned = stripBoard(text).trim();
+  // 模型偶尔会自己照着历史画一遍清单、或者把时间戳抄进回复，这些都由服务端兜底清掉。
+  const cleaned = stripTimestamp(stripBoard(text)).trim();
   const body =
     cleaned.length > 0 ? cleaned : showBoard ? "好了，清单已更新。" : "我在的，想记点什么？";
   if (!showBoard) return body;

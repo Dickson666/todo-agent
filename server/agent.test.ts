@@ -316,7 +316,7 @@ test("截止日期：支持「今天到期」查询，非法日期不会写进�
   );
 
   const answer = await agent.reply([{ role: "user", content: "今天有哪些任务到期？" }]);
-  assert.match(String(requests[0].messages[0].content), /现在是 2026-03-05 09:00/);
+  assert.match(String(requests[0].messages[0].content), /今天是 2026-03-05/);
   assert.match(requests.map(toolMessages).join("\n"), /日期「2026-02-30」不存在/);
   // today 过滤只命中今天到期的任务，逾期任务单独标注；回复末尾仍然给出完整清单。
   assert.match(toolMessages(requests.at(-1)), /今天到期：1 条/);
@@ -575,6 +575,30 @@ test("「晚点再提醒」把提醒推迟到指定分钟后", async (t) => {
 
   // fixedNow 是 09:00，推迟 10 分钟 → 09:10
   assert.equal(store.list()[0].snoozedUntil, "2026-03-05 09:10");
+});
+
+test("只给最新一条用户消息打 [HH:mm] 时间戳，历史消息与 system prompt 不带时刻", async (t) => {
+  const { agent, requests } = await setup(t, [{ content: "收到。" }, { content: "收到。" }], {
+    now: fixedNow,
+  });
+
+  await agent.reply([{ role: "user", content: "帮我记一下买牛奶" }]);
+  await agent.reply([
+    { role: "user", content: "帮我记一下买牛奶" },
+    { role: "assistant", content: "收到。" },
+    { role: "user", content: "取快递也记一下" },
+  ]);
+
+  const messages = requests.at(-1)?.messages ?? [];
+  const system = String(messages[0]?.content);
+  // system prompt 只放日期，避免每分钟变一次把前缀缓存打散
+  assert.match(system, /今天是 2026-03-05/);
+  assert.doesNotMatch(system, /09:0\d/);
+  assert.match(system, /\[HH:mm\] 是系统加的时间戳/);
+
+  const users = messages.filter((message) => message.role === "user");
+  assert.equal(String(users[0]?.content), "帮我记一下买牛奶");
+  assert.equal(String(users[1]?.content), "[09:00] 取快递也记一下");
 });
 
 test("模型反复调用工具时会中止在轮数上限，并把清单还给用户", async (t) => {
