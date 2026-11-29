@@ -1,0 +1,368 @@
+import assert from "node:assert/strict";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { test, type TestContext } from "node:test";
+import type { ChatMessage } from "../shared/chat.ts";
+import type { Task } from "../shared/task.ts";
+import { createAgent, maxToolRounds, type Agent } from "./agent.ts";
+import type { ModelChat, ModelRequest } from "./model.ts";
+import { createJsonTaskStore, type TaskStore } from "./task-store.ts";
+
+interface ScriptStep {
+  content?: string;
+  calls?: { name: string; args?: unknown }[];
+}
+
+/** 用脚本假装模型：每被调用一次就吐下一条预设结果，调用顺序就是断言依据。 */
+function scriptedChat(steps: ScriptStep[]) {
+  const requests: ModelRequest[] = [];
+  let index = 0;
+  const chat: ModelChat = async (request) => {
+    requests.push(request);
+    const step = steps[index];
+    index += 1;
+    if (!step) throw new Error(`脚本已经用完了（第 ${index} 次模型调用）`);
+    return {
+      content: step.content ?? "",
+      toolCalls: (step.calls ?? []).map((call, position) => ({
+        id: `call_${index}_${position}`,
+        name: call.name,
+        arguments: typeof call.args === "string" ? call.args : JSON.stringify(call.args ?? {}),
+      })),
+    };
+  };
+  return { chat, requests };
+}
+
+async function setup(
+  t: TestContext,
+  steps: ScriptStep[],
+  options: { now?: () => Date } = {},
+): Promise<{ agent: Agent; store: TaskStore; requests: ModelRequest[] }> {
+  const directory = await mkdtemp(join(tmpdir(), "todo-agent-"));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const store = createJsonTaskStore(join(directory, "tasks.json"));
+  const { chat, requests } = scriptedChat(steps);
+  const agent = createAgent({ tasks: store, chat, now: options.now });
+  return { agent, store, requests };
+}
+
+function toolMessages(request: ModelRequest | undefined): string {
+  if (!request) return "";
+  return request.messages
+    .filter((message) => message.role === "tool")
+    .map((message) => String(message.content))
+    .join("\n");
+}
+
+function titles(tasks: Task[]): string[] {
+  return tasks.map((task) => task.title);
+}
+
+const fixedNow = () => new Date(2026, 2, 5, 9, 0, 0); // 2026-03-05 09:00 本地时间
+
+test("验收对话：创建、查看、完成、删除都能通过对话完成", async (t) => {
+  const { agent, store, requests } = await setup(t, [
+    // 1. 帮我记一下买牛奶
+    { calls: [{ name: "add_task", args: { title: "买牛奶" } }] },
+    { content: "好的，已记下「买牛奶」。" },
+    // 2. 再记一条取快递
+    { calls: [{ name: "add_task", args: { title: "取快递" } }] },
+    { content: "又记了一条「取快递」。" },
+    // 3. 我有哪些任务？
+    { calls: [{ name: "list_tasks", args: {} }] },
+    { content: "你现在有两条待办。" },
+    // 4. 牛奶买好了
+    { calls: [{ name: "set_task_done", args: { tasks: ["买牛奶"] } }] },
+    { content: "已把「买牛奶」标记为完成。" },
+    // 5. 取快递这条删掉吧
+    { calls: [{ name: "delete_tasks", args: { tasks: ["取快递"] } }] },
+    { content: "已删除「取快递」。" },
+    // 6. 再给我看看清单
+    { calls: [{ name: "list_tasks", args: { filter: "pending" } }] },
+    { content: "清单里只剩已完成的「买牛奶」。" },
+  ]);
+
+  const history: ChatMessage[] = [];
+  const say = async (text: string) => {
+    history.push({ role: "user", content: text });
+    const answer = await agent.reply(history);
+    history.push({ role: "assistant", content: answer });
+    return answer;
+  };
+
+  const first = await say("帮我记一下买牛奶");
+  assert.deepEqual(titles(store.list()), ["买牛奶"]);
+  assert.match(first, /买牛奶/);
+
+  await say("再记一条取快递");
+  assert.deepEqual(titles(store.list()), ["买牛奶", "取快递"]);
+
+  const overview = await say("我有哪些任务？");
+  assert.match(overview, /☐ 买牛奶/);
+  assert.match(overview, /☐ 取快递/);
+
+  const completed = await say("牛奶买好了");
+  assert.deepEqual(
+    store.list().map((task) => [task.title, task.done]),
+    [
+      ["买牛奶", true],
+      ["取快递", false],
+    ],
+  );
+  assert.match(completed, /☑ 买牛奶/);
+  assert.match(completed, /☐ 取快递/);
+
+  const removed = await say("取快递这条删掉吧");
+  assert.deepEqual(titles(store.list()), ["买牛奶"]);
+  assert.doesNotMatch(removed, /[☐☑] 取快递/);
+
+  const last = await say("再给我看看清单");
+  assert.match(last, /☑ 买牛奶/);
+  assert.doesNotMatch(last, /取快递/);
+
+  // 每轮都把最新的清单快照注入 system prompt，模型才知道有哪些任务。
+  const systemPrompt = String(requests.at(-1)?.messages[0]?.content);
+  assert.match(systemPrompt, /当前清单/);
+  assert.match(systemPrompt, /买牛奶/);
+});
+
+test("指代不唯一时把候选交给模型反问，不改动任何任务", async (t) => {
+  const { agent, store, requests } = await setup(t, [
+    { calls: [{ name: "add_task", args: { title: "买牛奶" } }] },
+    { calls: [{ name: "add_task", args: { title: "牛奶盒退掉" } }] },
+    { content: "记了两条和牛奶有关的事。" },
+    { calls: [{ name: "set_task_done", args: { tasks: ["牛奶"] } }] },
+    { content: "清单里有「买牛奶」和「牛奶盒退掉」，你说的是哪一条？" },
+  ]);
+
+  await agent.reply([{ role: "user", content: "帮我记两条牛奶相关的事" }]);
+  const answer = await agent.reply([{ role: "user", content: "牛奶那条搞定了" }]);
+
+  assert.match(answer, /哪一条/);
+  assert.match(toolMessages(requests.at(-1)), /对应多条任务/);
+  assert.deepEqual(
+    store.list().map((task) => task.done),
+    [false, false],
+  );
+});
+
+test("同名任务可以再记一条，但会提醒模型清单里已有同名待办", async (t) => {
+  const { agent, store, requests } = await setup(t, [
+    { calls: [{ name: "add_task", args: { title: "买牛奶" } }] },
+    { content: "好的，已记下「买牛奶」。" },
+    { calls: [{ name: "add_task", args: { title: "买牛奶" } }] },
+    { content: "又加了一条「买牛奶」。" },
+  ]);
+
+  await agent.reply([{ role: "user", content: "帮我记一下买牛奶" }]);
+  const answer = await agent.reply([{ role: "user", content: "再记一条买牛奶" }]);
+
+  assert.deepEqual(titles(store.list()), ["买牛奶", "买牛奶"]);
+  assert.match(toolMessages(requests.at(-1)), /同名待办/);
+  assert.match(answer, /买牛奶/);
+});
+
+test("新标题与现有待办容易混淆时，工具会带上 title_warnings 提醒模型", async (t) => {
+  const { agent, store, requests } = await setup(t, [
+    { calls: [{ name: "add_task", args: { title: "买牛奶" } }] },
+    { calls: [{ name: "add_task", args: { title: "牛奶盒退掉" } }] },
+    { content: "记好了。这两条有点像，以后只说「牛奶」我会分不清，要不要加个区分词？" },
+  ]);
+
+  const answer = await agent.reply([{ role: "user", content: "记两件和牛奶有关的事" }]);
+
+  // 服务端只提示、不改名：标题仍是用户原话。
+  assert.deepEqual(titles(store.list()), ["买牛奶", "牛奶盒退掉"]);
+  assert.match(requests.map(toolMessages).join("\n"), /title_warnings/);
+  assert.match(requests.map(toolMessages).join("\n"), /都含有「牛奶」/);
+  assert.match(answer, /分不清/);
+});
+
+test("用户换语序、加口头语时也能直接命中，不用多一次试错", async (t) => {
+  const { agent, store, requests } = await setup(t, [
+    { calls: [{ name: "add_task", args: { title: "牛奶盒退掉" } }] },
+    { content: "记好了。" },
+    // 用户换了个语序，并且带了「帮我…吧」的口头语
+    { calls: [{ name: "set_task_done", args: { tasks: ["帮我退掉牛奶盒吧"] } }] },
+    { content: "已把「牛奶盒退掉」标记为完成。" },
+  ]);
+
+  await agent.reply([{ role: "user", content: "记一条牛奶盒退掉" }]);
+  const answer = await agent.reply([{ role: "user", content: "帮我退掉牛奶盒吧" }]);
+
+  assert.equal(store.list()[0].done, true);
+  assert.doesNotMatch(toolMessages(requests.at(-1)), /没有完全匹配|没有找到/);
+  assert.match(answer, /☑ 牛奶盒退掉/);
+});
+
+test("同义说法也能命中同一条任务（土豆 / 马铃薯）", async (t) => {
+  const { agent, store } = await setup(t, [
+    { calls: [{ name: "add_task", args: { title: "买土豆" } }] },
+    { content: "记好了。" },
+    { calls: [{ name: "set_task_done", args: { tasks: ["买马铃薯"] } }] },
+    { content: "已把「买土豆」标记为完成。" },
+  ]);
+
+  await agent.reply([{ role: "user", content: "记一条买土豆" }]);
+  await agent.reply([{ role: "user", content: "马铃薯买好了" }]);
+
+  assert.equal(store.list()[0].done, true);
+  assert.deepEqual(titles(store.list()), ["买土豆"]);
+});
+
+test("确实匹配不上时，工具会给出最接近的候选让模型确认", async (t) => {
+  const { agent, store, requests } = await setup(t, [
+    { calls: [{ name: "add_task", args: { title: "买牛奶" } }] },
+    { content: "记好了。" },
+    { calls: [{ name: "set_task_done", args: { tasks: ["退掉牛奶盒"] } }] },
+    { content: "清单里没有「牛奶盒」，最接近的是「买牛奶」，你是指这条吗？" },
+  ]);
+
+  await agent.reply([{ role: "user", content: "记一条买牛奶" }]);
+  const answer = await agent.reply([{ role: "user", content: "退掉牛奶盒" }]);
+
+  assert.equal(store.list()[0].done, false);
+  assert.match(toolMessages(requests.at(-1)), /最接近的是/);
+  assert.match(answer, /是指这条吗/);
+});
+
+test("子任务只有一层：完成父任务会带上未完成的子任务，删父任务删掉整棵子树", async (t) => {
+  const { agent, store, requests } = await setup(t, [
+    // 一次说三件事
+    { calls: [{ name: "add_task", args: { title: "准备旅行" } }] },
+    { calls: [{ name: "add_task", args: { title: "订机票", parent: "准备旅行" } }] },
+    { calls: [{ name: "add_task", args: { title: "订酒店", parent: "准备旅行" } }] },
+    { content: "记好了，两条子任务都挂在「准备旅行」下面。" },
+    // 给子任务再加子任务：应该被拒绝
+    { calls: [{ name: "add_task", args: { title: "选座", parent: "订机票" } }] },
+    { content: "「订机票」已经是子任务，不能再加子任务了。" },
+    // 完成父任务
+    { calls: [{ name: "set_task_done", args: { tasks: ["准备旅行"] } }] },
+    { content: "已把「准备旅行」和它的两个子任务一起标记完成。" },
+    // 删父任务
+    { calls: [{ name: "delete_tasks", args: { tasks: ["准备旅行"] } }] },
+    { content: "已删除「准备旅行」以及它的子任务。" },
+  ]);
+
+  await agent.reply([{ role: "user", content: "准备旅行，先记一条订机票、一条订酒店" }]);
+  assert.deepEqual(titles(store.list()), ["准备旅行", "订机票", "订酒店"]);
+  assert.deepEqual(
+    store.list().map((task) => task.parentId),
+    [undefined, store.list()[0].id, store.list()[0].id],
+  );
+
+  await agent.reply([{ role: "user", content: "订机票下面再加一条选座" }]);
+  assert.equal(store.list().length, 3);
+  assert.match(toolMessages(requests.at(-1)), /最多一层/);
+
+  const completed = await agent.reply([{ role: "user", content: "旅行准备都搞定了" }]);
+  assert.deepEqual(
+    store.list().map((task) => task.done),
+    [true, true, true],
+  );
+  assert.match(completed, /子任务/);
+
+  await agent.reply([{ role: "user", content: "把这趟旅行删了吧" }]);
+  assert.deepEqual(store.list(), []);
+});
+
+test("截止日期：支持「今天到期」查询，非法日期不会写进清单", async (t) => {
+  const { agent, store, requests } = await setup(
+    t,
+    [
+      { calls: [{ name: "add_task", args: { title: "交周报", due_date: "2026/3/5" } }] },
+      { calls: [{ name: "add_task", args: { title: "交房租", due_date: "2026-03-04" } }] },
+      { calls: [{ name: "add_task", args: { title: "健身" } }] },
+      { calls: [{ name: "add_task", args: { title: "坏日期", due_date: "2026-02-30" } }] },
+      { content: "记好了。" },
+      { calls: [{ name: "list_tasks", args: { filter: "today" } }] },
+      { content: "今天只有「交周报」到期。" },
+    ],
+    { now: fixedNow },
+  );
+
+  await agent.reply([{ role: "user", content: "帮我记几条任务" }]);
+  assert.deepEqual(
+    store.list().map((task) => [task.title, task.dueDate]),
+    [
+      ["交周报", "2026-03-05"],
+      ["交房租", "2026-03-04"],
+      ["健身", undefined],
+    ],
+  );
+
+  const answer = await agent.reply([{ role: "user", content: "今天有哪些任务到期？" }]);
+  assert.match(String(requests[0].messages[0].content), /今天是 2026-03-05/);
+  assert.match(requests.map(toolMessages).join("\n"), /日期「2026-02-30」不存在/);
+  // today 过滤只命中今天到期的任务，逾期任务单独标注；回复末尾仍然给出完整清单。
+  assert.match(toolMessages(requests.at(-1)), /今天到期：1 条/);
+  assert.match(answer, /☐ 交周报 · 今天到期/);
+  assert.match(answer, /☐ 交房租 · 昨天逾期/);
+});
+
+test("优先级和工作量按用户说法写入，清单里能看出谁更急", async (t) => {
+  const { agent, store } = await setup(
+    t,
+    [
+      {
+        calls: [{ name: "add_task", args: { title: "改简历", priority: "high", effort: "small" } }],
+      },
+      { calls: [{ name: "add_task", args: { title: "整理房间", effort: "large" } }] },
+      { content: "记好了。" },
+    ],
+    { now: fixedNow },
+  );
+
+  const answer = await agent.reply([
+    { role: "user", content: "改简历很急，半小时就能搞定；房间也得收拾" },
+  ]);
+  assert.deepEqual(
+    store.list().map((task) => [task.title, task.priority, task.effort]),
+    [
+      ["改简历", "high", "small"],
+      ["整理房间", undefined, "large"],
+    ],
+  );
+  // 未完成 + 高优先级排在前面，并带上优先级与工作量标注。
+  assert.match(answer, /1\. ☐ 改简历 · 高优先级 · 工作量小/);
+  assert.match(answer, /2\. ☐ 整理房间 · 工作量大/);
+});
+
+test("模型没调工具时只回文字；模型失败和缺密钥都给友好提示", async (t) => {
+  const greeting = await setup(t, [{ content: "我在的，今天想先做点什么？" }]);
+  const answer = await greeting.agent.reply([{ role: "user", content: "你好" }]);
+  assert.equal(answer, "我在的，今天想先做点什么？");
+
+  delete process.env.DEEPSEEK_API_KEY;
+  const noKeyStore = (await setup(t, [])).store;
+  // 不传 chat：走真实的 DeepSeek 客户端，验证「没配密钥」的降级提示。
+  const noKeyAgent = createAgent({ tasks: noKeyStore });
+  const noKeyAnswer = await noKeyAgent.reply([{ role: "user", content: "帮我记一下买牛奶" }]);
+  assert.match(noKeyAnswer, /DEEPSEEK_API_KEY/);
+  assert.deepEqual(noKeyStore.list(), []);
+
+  const broken = await setup(t, []);
+  const failing = createAgent({
+    tasks: broken.store,
+    chat: async () => {
+      throw new Error("连接失败：ECONNRESET");
+    },
+  });
+  const failed = await failing.reply([{ role: "user", content: "帮我记一下买牛奶" }]);
+  assert.match(failed, /暂时没能处理/);
+  assert.doesNotMatch(failed, /ECONNRESET/);
+});
+
+test("模型反复调用工具时会中止在轮数上限，并把清单还给用户", async (t) => {
+  const steps: ScriptStep[] = Array.from({ length: maxToolRounds + 3 }, (_, index) => ({
+    calls: [{ name: "add_task", args: { title: `任务${index + 1}` } }],
+  }));
+  const { agent, store, requests } = await setup(t, steps);
+
+  const answer = await agent.reply([{ role: "user", content: "一直加任务" }]);
+  assert.equal(requests.length, maxToolRounds);
+  assert.equal(store.list().length, maxToolRounds);
+  assert.match(answer, /清单/);
+});

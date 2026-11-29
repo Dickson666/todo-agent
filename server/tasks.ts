@@ -1,11 +1,26 @@
 import { Router } from "express";
 import { z } from "zod";
-import type { TaskStore } from "./task-store.ts";
+import { dueDateSchema, effortSchema, prioritySchema, type TaskStore } from "./task-store.ts";
 
-const createTaskSchema = z.strictObject({ title: z.string().trim().min(1).max(200) });
-const updateTaskSchema = createTaskSchema
-  .partial()
-  .extend({ done: z.boolean().optional() })
+const titleField = z.string().trim().min(1).max(200);
+
+const createTaskSchema = z.strictObject({
+  title: titleField,
+  priority: prioritySchema.optional(),
+  effort: effortSchema.optional(),
+  dueDate: dueDateSchema.optional(),
+  parentId: z.string().min(1).optional(),
+});
+
+const updateTaskSchema = z
+  .strictObject({
+    title: titleField.optional(),
+    done: z.boolean().optional(),
+    priority: prioritySchema.nullable().optional(),
+    effort: effortSchema.nullable().optional(),
+    dueDate: dueDateSchema.nullable().optional(),
+    parentId: z.string().min(1).nullable().optional(),
+  })
   .refine((changes) => Object.keys(changes).length > 0);
 
 const taskNotFound = { error: "找不到这条任务。" };
@@ -20,15 +35,23 @@ export function taskRouter(tasks: TaskStore) {
   router.post("/", (req, res) => {
     const input = createTaskSchema.safeParse(req.body);
     if (!input.success) {
-      return res.status(400).json({ error: "请提供 1 至 200 个字符的任务标题。" });
+      return res.status(400).json({ error: "请提供 1 至 200 个字符的任务标题和有效的可选字段。" });
     }
-    res.status(201).json(tasks.create(input.data.title));
+    if (input.data.parentId && !tasks.get(input.data.parentId)) {
+      return res.status(400).json({ error: "找不到这条父任务。" });
+    }
+    res.status(201).json(tasks.create(input.data));
   });
 
   router.patch("/:id", (req, res) => {
     const input = updateTaskSchema.safeParse(req.body);
     if (!input.success) {
-      return res.status(400).json({ error: "请提供有效的 title 或 done 字段。" });
+      return res
+        .status(400)
+        .json({ error: "请提供有效的 title、done、priority、effort、dueDate 或 parentId 字段。" });
+    }
+    if (typeof input.data.parentId === "string" && !tasks.get(input.data.parentId)) {
+      return res.status(400).json({ error: "找不到这条父任务。" });
     }
 
     const updated = tasks.update(req.params.id, input.data);

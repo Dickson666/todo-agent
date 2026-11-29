@@ -74,12 +74,61 @@ test("任务 API 拒绝无效输入并区分不存在的任务", async (t) => {
 
 test("更新已有 JSON 清单时保留其他任务和扩展字段", async (t) => {
   const { request, filename } = await startTestApp(t);
-  const first = { id: "a", title: "买牛奶", done: false, priority: 1 };
+  const first = { id: "a", title: "买牛奶", done: false, labels: ["家用"] };
   const second = { id: "b", title: "取快递", done: false };
   await writeFile(filename, JSON.stringify([first, second]));
 
   assert.equal((await request("PATCH", "/api/tasks/a", { done: true })).status, 200);
   assert.deepEqual(createJsonTaskStore(filename).list(), [{ ...first, done: true }, second]);
+});
+
+test("任务 API 支持优先级、工作量、截止日期和子任务，并拒绝无效取值", async (t) => {
+  const { request } = await startTestApp(t);
+  const collection = "/api/tasks";
+
+  const parent = await request("POST", collection, {
+    title: "准备旅行",
+    priority: "high",
+    effort: "large",
+    dueDate: "2026-03-05",
+  });
+  assert.equal(parent.status, 201);
+  assert.deepEqual(parent.body, {
+    id: parent.body.id,
+    title: "准备旅行",
+    done: false,
+    priority: "high",
+    effort: "large",
+    dueDate: "2026-03-05",
+  });
+
+  const child = await request("POST", collection, { title: "订机票", parentId: parent.body.id });
+  assert.equal(child.status, 201);
+  assert.equal(child.body.parentId, parent.body.id);
+
+  assert.equal((await request("POST", collection, { title: "x", priority: "urgent" })).status, 400);
+  assert.equal(
+    (await request("POST", collection, { title: "x", dueDate: "2026-02-30" })).status,
+    400,
+  );
+  assert.equal(
+    (await request("POST", collection, { title: "x", parentId: "missing" })).status,
+    400,
+  );
+
+  // 传 null 表示清空字段，字段会从 JSON 里移除。
+  const cleared = await request("PATCH", collection + "/" + parent.body.id, { priority: null });
+  assert.equal(cleared.status, 200);
+  assert.equal("priority" in cleared.body, false);
+});
+
+test("删除父任务时一并删除子任务", async (t) => {
+  const { request } = await startTestApp(t);
+  const parent = (await request("POST", "/api/tasks", { title: "准备旅行" })).body;
+  await request("POST", "/api/tasks", { title: "订机票", parentId: parent.id });
+
+  assert.equal((await request("DELETE", "/api/tasks/" + parent.id)).status, 204);
+  assert.deepEqual((await request("GET", "/api/tasks")).body, []);
 });
 
 test("聊天 API 只将有效的完整对话传给智能体，并返回其回复", async (t) => {
@@ -90,7 +139,7 @@ test("聊天 API 只将有效的完整对话传给智能体，并返回其回复
     { role: "user", content: "今天有哪些待办？" },
   ];
   const valid = await request("POST", "/api/chat", { messages });
-  assert.deepEqual(valid, { status: 200, body: { reply: "收到" } });
+  assert.deepEqual(valid, { status: 200, body: { reply: "收到", tasks: [] } });
 
   const invalid = await request("POST", "/api/chat", { messages: messages.slice(0, 2) });
   assert.equal(invalid.status, 400);
