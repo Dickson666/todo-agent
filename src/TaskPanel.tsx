@@ -1,6 +1,7 @@
 import {
   countTasks,
   effortLabels,
+  formatReminderLabel,
   formatTaskWhen,
   isOverdue,
   orderTaskLines,
@@ -38,6 +39,7 @@ export function TaskPanel({ tasks, today, busy, onToggle }: TaskPanelProps) {
             const task = line.task;
             const overdue = isOverdue(task, today);
             const when = formatTaskWhen(task, today);
+            const reminder = formatReminderLabel(task);
             const window = taskWindow(task);
             return (
               <li
@@ -68,6 +70,12 @@ export function TaskPanel({ tasks, today, busy, onToggle }: TaskPanelProps) {
                       )}
                       {task.effort && <em className="badge">工作量{effortLabels[task.effort]}</em>}
                       {when && <em className={`badge ${overdue ? "overdue" : "due"}`}>{when}</em>}
+                      {reminder && (
+                        <em className={`badge ${reminder === "不提醒" ? "overdue" : "remind"}`}>
+                          {reminder === "不提醒" ? "🔕 " : "⏰ "}
+                          {reminder}
+                        </em>
+                      )}
                     </span>
                   )}
                 </div>

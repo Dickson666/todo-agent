@@ -7,6 +7,25 @@ import { TaskPanel } from "./TaskPanel.tsx";
 
 /** 主动提醒的轮询间隔。 */
 const reminderPollMs = 15_000;
+/** 提醒游标存在本地，刷新页面不会把过去的提醒再播一遍。 */
+const reminderCursorKey = "xiaoming.reminderCursor";
+
+function readReminderCursor(): number {
+  try {
+    const value = Number(window.localStorage.getItem(reminderCursorKey));
+    return Number.isFinite(value) && value > 0 ? Math.floor(value) : 0;
+  } catch {
+    return 0;
+  }
+}
+
+function writeReminderCursor(cursor: number) {
+  try {
+    window.localStorage.setItem(reminderCursorKey, String(cursor));
+  } catch {
+    // 隐私模式下写不了，就退化成「本次会话内记住」。
+  }
+}
 
 function isSendShortcut(event: KeyboardEvent<HTMLTextAreaElement>) {
   // 中文输入法会用 Enter 确认选词，部分浏览器此时只报告键码 229。
@@ -22,7 +41,7 @@ export default function App() {
   const [tasks, setTasks] = useState<Task[]>([]);
   const [saving, setSaving] = useState(false);
   const input = useRef<HTMLTextAreaElement>(null);
-  const reminderCursor = useRef(0);
+  const reminderCursor = useRef(readReminderCursor());
   const today = localDateString(new Date());
 
   // 刷新页面后聊天记录会丢，但任务在服务端，进来先把清单拉一遍。
@@ -48,6 +67,7 @@ export default function App() {
         const result = await fetchReminders(reminderCursor.current);
         if (!active) return;
         reminderCursor.current = result.cursor;
+        writeReminderCursor(result.cursor);
         if (result.reminders.length === 0) return;
         setMessages((current) => [
           ...current,
@@ -56,6 +76,9 @@ export default function App() {
             content: `⏰ ${reminder.message}`,
           })),
         ]);
+        // 提醒可能对应刚完成/刚到期变化的任务，顺手把面板刷新一下。
+        const list = await fetchTasks();
+        if (active) setTasks(list);
       } catch {
         // 轮询失败就等下一次，不打扰用户。
       }

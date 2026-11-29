@@ -6,13 +6,20 @@ import type { ReminderKind } from "./reminders.ts";
 /**
  * 提醒收件箱：调度器写，前端轮询读。落盘是为了服务重启后已发的提醒还在，
  * 顺带靠 seq 给前端一个稳定的游标。
+ *
+ * 同一条提醒可以对应多条任务（同一分钟到期的合并成一条，避免刷屏）。
  */
 
-export interface ReminderEvent {
-  seq: number;
+export interface ReminderEntry {
   taskId: string;
   taskTitle: string;
   kind: ReminderKind;
+}
+
+export interface ReminderEvent {
+  seq: number;
+  /** 这次提醒涉及的任务，通常 1 条；同一时刻的多条会被合并。 */
+  entries: ReminderEntry[];
   /** 计划提醒的时刻（YYYY-MM-DD HH:mm）。 */
   at: string;
   /** 实际入箱时刻（ISO）。 */
@@ -26,11 +33,14 @@ export interface ReminderInbox {
   latestSeq(): number;
 }
 
-const storedEvent = z.object({
-  seq: z.number(),
+const storedEntry = z.object({
   taskId: z.string(),
   taskTitle: z.string(),
   kind: z.enum(["due", "end-soon", "after-end", "day"]),
+});
+const storedEvent = z.object({
+  seq: z.number(),
+  entries: z.array(storedEntry),
   at: z.string(),
   createdAt: z.string(),
   message: z.string(),
@@ -43,8 +53,7 @@ export function createJsonReminderInbox(filename: string): ReminderInbox {
   function read(): { nextSeq: number; events: ReminderEvent[] } {
     if (!existsSync(filename)) return { nextSeq: 1, events: [] };
     try {
-      const parsed = storedInbox.parse(JSON.parse(readFileSync(filename, "utf8")));
-      return parsed;
+      return storedInbox.parse(JSON.parse(readFileSync(filename, "utf8")));
     } catch (cause) {
       console.warn(`[reminders] ${filename} 无法解析，按空收件箱处理`, cause);
       return { nextSeq: 1, events: [] };

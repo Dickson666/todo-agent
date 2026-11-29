@@ -4,6 +4,8 @@ import {
   dueDateSchema,
   effortSchema,
   prioritySchema,
+  publicTask,
+  publicTasks,
   timeSchema,
   validateWindow,
   type TaskStore,
@@ -19,6 +21,9 @@ const createTaskSchema = z.strictObject({
   dueTime: timeSchema.optional(),
   startDate: dueDateSchema.optional(),
   startTime: timeSchema.optional(),
+  remind: z.enum(["auto", "off"]).optional(),
+  remindMinutesBefore: z.number().int().min(0).max(1440).optional(),
+  quietDuring: z.boolean().optional(),
   parentId: z.string().min(1).optional(),
 });
 
@@ -32,6 +37,9 @@ const updateTaskSchema = z
     dueTime: timeSchema.nullable().optional(),
     startDate: dueDateSchema.nullable().optional(),
     startTime: timeSchema.nullable().optional(),
+    remind: z.enum(["auto", "off"]).nullable().optional(),
+    remindMinutesBefore: z.number().int().min(0).max(1440).nullable().optional(),
+    quietDuring: z.boolean().nullable().optional(),
     parentId: z.string().min(1).nullable().optional(),
   })
   .refine((changes) => Object.keys(changes).length > 0);
@@ -44,7 +52,7 @@ export function taskRouter(tasks: TaskStore) {
   const router = Router();
 
   router.get("/", (_req, res) => {
-    res.json(tasks.list());
+    res.json(publicTasks(tasks.list()));
   });
 
   router.post("/", (req, res) => {
@@ -57,7 +65,7 @@ export function taskRouter(tasks: TaskStore) {
     }
     const windowError = validateWindow(input.data);
     if (windowError) return res.status(400).json({ error: windowError });
-    res.status(201).json(tasks.create(input.data));
+    res.status(201).json(publicTask(tasks.create(input.data)));
   });
 
   router.patch("/:id", (req, res) => {
@@ -81,7 +89,7 @@ export function taskRouter(tasks: TaskStore) {
 
     const updated = tasks.update(req.params.id, input.data);
     if (!updated) return res.status(404).json(taskNotFound);
-    res.json(updated);
+    res.json(publicTask(updated));
   });
 
   router.delete("/:id", (req, res) => {

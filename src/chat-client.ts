@@ -51,10 +51,15 @@ export async function setTaskDone(task: Task, done: boolean): Promise<Task> {
   return body as unknown as Task;
 }
 
-export interface ReminderMessage {
-  seq: number;
+export interface ReminderEntry {
+  taskId: string;
   taskTitle: string;
   kind: "due" | "end-soon" | "after-end" | "day";
+}
+
+export interface ReminderMessage {
+  seq: number;
+  entries: ReminderEntry[];
   at: string;
   message: string;
 }

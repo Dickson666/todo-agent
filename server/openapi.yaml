@@ -143,14 +143,21 @@ paths:
                     type: array
                     items:
                       type: object
-                      required: [seq, taskId, taskTitle, kind, at, createdAt, message]
+                      required: [seq, entries, at, createdAt, message]
                       properties:
                         seq: { type: integer }
-                        taskId: { type: string }
-                        taskTitle: { type: string }
-                        kind:
-                          type: string
-                          enum: [due, end-soon, after-end, day]
+                        entries:
+                          type: array
+                          description: 这次提醒涉及的任务；同一分钟到期的多条会被合并成一条提醒
+                          items:
+                            type: object
+                            required: [taskId, taskTitle, kind]
+                            properties:
+                              taskId: { type: string }
+                              taskTitle: { type: string }
+                              kind:
+                                type: string
+                                enum: [due, end-soon, after-end, day]
                         at:
                           type: string
                           description: 计划提醒的时刻 YYYY-MM-DD HH:mm
@@ -206,9 +213,6 @@ components:
         quietDuring:
           type: boolean
           description: 事件进行中不打扰（如考试），改成结束后再提醒一句
-        lastReminderKey:
-          type: string
-          description: 调度器内部使用的幂等键，保证同一条提醒只发一次
         parentId:
           type: string
           description: 父任务 id；有值时这是一条子任务

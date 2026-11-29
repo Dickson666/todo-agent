@@ -81,6 +81,20 @@ const changedFields = [
   "parentId",
 ] as const;
 
+/**
+ * 对外返回的任务视图：去掉调度器内部状态（lastReminderKey 之类的幂等键）。
+ * HTTP 接口和聊天响应都用它，避免把实现细节漏给客户端。
+ */
+export function publicTask(task: Task): Task {
+  const clone = { ...(task as Task & { lastReminderKey?: string }) };
+  delete clone.lastReminderKey;
+  return clone;
+}
+
+export function publicTasks(tasks: Task[]): Task[] {
+  return tasks.map(publicTask);
+}
+
 /** 时间相关的四个字段，校验关系时一起看。 */
 export interface TaskWindowFields {
   dueDate?: string | null;

@@ -308,6 +308,10 @@ textarea {
   background: #fdecec;
   color: #a12f27;
 }
+.badge.remind {
+  background: #eaf7ef;
+  color: #1f6b45;
+}
 .panel-ordinal {
   font-size: 11px;
   color: #a6b0c0;

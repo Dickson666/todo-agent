@@ -160,6 +160,17 @@ export function isOverdue(task: Task, today: string): boolean {
   return !task.done && task.dueDate !== undefined && task.dueDate < today;
 }
 
+/** 提醒设置的一句话描述。只显示用户/模型明确设过的，默认策略不占地方。 */
+export function formatReminderLabel(task: Task): string | undefined {
+  if (task.remind === "off") return "不提醒";
+  if (typeof task.remindMinutesBefore === "number") {
+    const minutes = task.remindMinutesBefore;
+    return minutes === 0 ? "到点提醒" : `提前 ${minutes} 分钟提醒`;
+  }
+  if (task.quietDuring) return "结束后提醒";
+  return undefined;
+}
+
 /** 任务标题之外的补充信息，例如「高优先级 · 工作量中 · 今天 18:00 到期」。 */
 export function taskMeta(task: Task, today: string): string[] {
   const meta: string[] = [];
@@ -167,6 +178,8 @@ export function taskMeta(task: Task, today: string): string[] {
   if (task.effort) meta.push(`工作量${effortLabels[task.effort]}`);
   const when = formatTaskWhen(task, today);
   if (when) meta.push(when);
+  const reminder = formatReminderLabel(task);
+  if (reminder) meta.push(reminder);
   return meta;
 }
 

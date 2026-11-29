@@ -2,7 +2,7 @@ import { resolve } from "node:path";
 import express, { type ErrorRequestHandler } from "express";
 import { chatRequestSchema, type ChatMessage } from "../shared/chat.ts";
 import type { ReminderInbox } from "./reminder-inbox.ts";
-import { TaskStoreError, type TaskStore } from "./task-store.ts";
+import { publicTasks, TaskStoreError, type TaskStore } from "./task-store.ts";
 import { taskRouter } from "./tasks.ts";
 
 interface AppDependencies {
@@ -23,7 +23,7 @@ export function createApp({ reply, tasks, reminders }: AppDependencies) {
       return res.status(400).json({ error: "请提供对话记录，并以用户消息结尾。" });
     }
     const answer = await reply(input.data.messages);
-    res.json({ reply: answer, tasks: tasks.list() });
+    res.json({ reply: answer, tasks: publicTasks(tasks.list()) });
   });
 
   // 前端轮询这里拿主动提醒：?after=<上次拿到的 seq>。

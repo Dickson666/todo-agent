@@ -191,6 +191,35 @@ test("任务 API 支持时间点与起-止区间，并拒绝不成立的时间�
   assert.equal("dueTime" in cleared.body, false);
 });
 
+test("内部字段不会漏给客户端", async (t) => {
+  const { request, filename } = await startTestApp(t);
+  // 落一条带调度器内部状态的旧数据
+  await writeFile(
+    filename,
+    JSON.stringify([
+      {
+        id: "a",
+        title: "买牛奶",
+        done: false,
+        dueDate: "2026-03-05",
+        dueTime: "18:00",
+        lastReminderKey: "a:due:2026-03-05 18:00",
+      },
+    ]),
+  );
+
+  const list = await request("GET", "/api/tasks");
+  assert.equal(list.status, 200);
+  assert.equal("lastReminderKey" in list.body[0], false);
+  // 提醒设置本身要保留，它是用户可见的
+  assert.equal(list.body[0].dueTime, "18:00");
+
+  const patched = await request("PATCH", "/api/tasks/a", { remind: "off" });
+  assert.equal(patched.status, 200);
+  assert.equal(patched.body.remind, "off");
+  assert.equal("lastReminderKey" in patched.body, false);
+});
+
 test("提醒接口按游标返回收件箱里的主动提醒", async (t) => {
   const { request, reminders } = await startTestApp(t);
   assert.deepEqual(await request("GET", "/api/reminders"), {
@@ -199,9 +228,7 @@ test("提醒接口按游标返回收件箱里的主动提醒", async (t) => {
   });
 
   reminders.add({
-    taskId: "task-1",
-    taskTitle: "交周报",
-    kind: "due",
+    entries: [{ taskId: "task-1", taskTitle: "交周报", kind: "due" }],
     at: "2026-03-05 18:00",
     createdAt: new Date("2026-03-05T10:00:00Z").toISOString(),
     message: "该交周报了。",

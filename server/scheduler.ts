@@ -1,10 +1,18 @@
+import type { Task } from "../shared/task.ts";
 import type { TaskStore } from "./task-store.ts";
 import type { ReminderEvent, ReminderInbox } from "./reminder-inbox.ts";
-import { fallbackMessage, planReminder } from "./reminders.ts";
+import {
+  fallbackMessage,
+  planReminder,
+  type ReminderKind,
+  type ReminderPlan,
+} from "./reminders.ts";
 
 /**
  * 提醒调度器：后台计时，到点把「该提醒什么」交给模型，由模型生成一句给用户看的话，
  * 然后写进收件箱（对话里能看到），再广播给其它通道（webhook 等扩展接口）。
+ *
+ * 同一分钟到期的多条任务会合并成一条提醒，避免几件事同时到点时连发好几条。
  */
 
 export interface ReminderChannel {
@@ -30,7 +38,32 @@ export interface Scheduler {
   stop(): void;
 }
 
+interface PlannedTask {
+  task: Task;
+  plan: ReminderPlan;
+}
+
 const defaultIntervalMs = 30_000;
+
+const kindLabels: Record<ReminderKind, string> = {
+  due: "到点",
+  "end-soon": "即将结束",
+  "after-end": "刚结束",
+  day: "今天要处理",
+};
+
+function mergeInstruction(group: PlannedTask[]): string {
+  const items = group
+    .map(({ task, plan }) => `${task.title}（${kindLabels[plan.kind]}）`)
+    .join("；");
+  return `同一时间有 ${group.length} 件事需要提醒：${items}。用一句话把这几件事一起提醒用户，不要逐条复述清单。`;
+}
+
+function fallbackFor(group: PlannedTask[]): string {
+  if (group.length === 1) return fallbackMessage(group[0].task, group[0].plan.kind);
+  const titles = group.map(({ task }) => `「${task.title}」`).join("、");
+  return `到点了：${titles}。`;
+}
 
 export function createScheduler({
   tasks,
@@ -48,36 +81,47 @@ export function createScheduler({
     running = true;
     try {
       const current = now();
-      const plans = tasks
-        .list()
-        .map((task) => ({ task, plan: planReminder(task, current) }))
-        .filter(
-          (
-            entry,
-          ): entry is { task: (typeof entry)["task"]; plan: NonNullable<typeof entry.plan> } =>
-            entry.plan !== undefined,
-        );
+      const plans = tasks.list().flatMap((task) => {
+        const plan = planReminder(task, current);
+        return plan ? [{ task, plan }] : [];
+      });
+
+      // 按提醒时刻（精确到分钟）分组：同时到点的合并成一条。
+      const groups = new Map<string, PlannedTask[]>();
+      for (const entry of plans) {
+        const group = groups.get(entry.plan.at);
+        if (group) group.push(entry);
+        else groups.set(entry.plan.at, [entry]);
+      }
 
       let sent = 0;
-      for (const { task, plan } of plans) {
+      for (const [at, group] of groups) {
         // 先落幂等键：即使后面模型或通道出错，也不会在同一条提醒上反复重试。
-        const marked = tasks.update(task.id, { lastReminderKey: plan.key });
-        if (!marked) continue;
+        const marked = group.filter(({ task, plan }) =>
+          Boolean(tasks.update(task.id, { lastReminderKey: plan.key })),
+        );
+        if (marked.length === 0) continue;
+
+        const instruction =
+          marked.length === 1 ? marked[0].plan.instruction : mergeInstruction(marked);
+        const fallback = fallbackFor(marked);
 
         let message: string;
         try {
-          message = (await notify(plan.instruction)).trim();
-          if (message.length === 0) message = fallbackMessage(task, plan.kind);
+          message = (await notify(instruction)).trim();
+          if (message.length === 0) message = fallback;
         } catch (error) {
           console.warn("[reminders] 生成提醒文案失败，改用兜底文案", error);
-          message = fallbackMessage(task, plan.kind);
+          message = fallback;
         }
 
         const event = inbox.add({
-          taskId: task.id,
-          taskTitle: task.title,
-          kind: plan.kind,
-          at: plan.at,
+          entries: marked.map(({ task, plan }) => ({
+            taskId: task.id,
+            taskTitle: task.title,
+            kind: plan.kind,
+          })),
+          at,
           createdAt: current.toISOString(),
           message,
         });
