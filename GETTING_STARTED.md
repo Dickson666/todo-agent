@@ -32,6 +32,7 @@ npm run dev
 | [server/agent-tools.ts](server/agent-tools.ts) | 五个工具的 JSON Schema 与执行器（增删改查、校验、级联）      |
 | [server/task-ref.ts](server/task-ref.ts)       | 指代解析：id、编号、学来的别名、归一标题、相似度；歧义则反问 |
 | [server/synonyms.ts](server/synonyms.ts)       | 任务名的同义说法与口头语归一，让「买马铃薯」对上「买土豆」   |
+| [server/embeddings.ts](server/embeddings.ts)   | 可选的语义匹配层：默认关闭，embedding 只作候选打分           |
 | [server/model.ts](server/model.ts)             | 服务端 DeepSeek 客户端与模型配置（懒加载）                   |
 | [server/tasks.ts](server/tasks.ts)             | 任务 API 的输入校验和 HTTP 响应                              |
 | [server/app.ts](server/app.ts)                 | 接收对话历史，调用智能体并挂载任务 API                       |
@@ -62,6 +63,18 @@ curl -sS http://127.0.0.1:3000/api/tasks
 ```
 
 首次创建任务时，服务会在项目根目录创建 `data/tasks.json`。这些任务会保留到下次启动，浏览器中的聊天记录则会在刷新后清空。
+
+## 可选：语义匹配（默认关闭）
+
+任务指代默认走确定性的词法匹配：同义词表、口头语与句末完成说法的归一、语序无关的二元组相似度，再加上从成功指代里学到的别名。它覆盖不了「清单里是「买退烧药」，用户说「布洛芬」」这类表外同义词，需要时再打开这一层：
+
+```sh
+# .env 里任选一种
+EMBEDDING_PROVIDER=api       # 需要 EMBEDDING_BASE_URL / EMBEDDING_API_KEY / EMBEDDING_MODEL
+EMBEDDING_PROVIDER=local     # 需要先 npm i @huggingface/transformers，首次运行下载约 24MB
+```
+
+行为约定：embedding 只作候选打分，**不能推翻**词法已经给出的唯一命中或歧义判定；只有词法完全没找到时，它才能补出「命中」或「这多条里是哪一条」的候选。任何下载/网络/接口异常都只记日志并退回词法匹配，不影响聊天。
 
 ## 本地检查
 

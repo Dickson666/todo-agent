@@ -6,6 +6,7 @@ import { test, type TestContext } from "node:test";
 import type { ChatMessage } from "../shared/chat.ts";
 import type { Task } from "../shared/task.ts";
 import { createAgent, maxToolRounds, type Agent } from "./agent.ts";
+import { createSemanticScorer, type Embedder, type SemanticScorer } from "./embeddings.ts";
 import type { ModelChat, ModelRequest } from "./model.ts";
 import { createJsonTaskStore, type TaskStore } from "./task-store.ts";
 
@@ -38,13 +39,13 @@ function scriptedChat(steps: ScriptStep[]) {
 async function setup(
   t: TestContext,
   steps: ScriptStep[],
-  options: { now?: () => Date } = {},
+  options: { now?: () => Date; scorer?: SemanticScorer } = {},
 ): Promise<{ agent: Agent; store: TaskStore; requests: ModelRequest[] }> {
   const directory = await mkdtemp(join(tmpdir(), "todo-agent-"));
   t.after(() => rm(directory, { recursive: true, force: true }));
   const store = createJsonTaskStore(join(directory, "tasks.json"));
   const { chat, requests } = scriptedChat(steps);
-  const agent = createAgent({ tasks: store, chat, now: options.now });
+  const agent = createAgent({ tasks: store, chat, now: options.now, scorer: options.scorer });
   return { agent, store, requests };
 }
 
@@ -380,6 +381,63 @@ test("靠相似度猜中后会把用户说法记成别名，下次直接命中",
   // 第二次是直接按别名命中，不需要再猜一遍。
   assert.doesNotMatch(toolMessages(requests.at(-1)), /没有完全匹配/);
   assert.deepEqual(store.list()[0].aliases, ["退掉牛奶盒"]);
+});
+
+test("开启语义层后能补上表外同义词，但不会推翻词法已有的判定", async (t) => {
+  // 用一个「文本 → 向量」表假装 embedding 模型：布洛芬和退烧药同向，牛奶和酸奶也同向。
+  const vectors: Record<string, number[]> = {
+    布洛芬买好了: [1, 0, 0, 0],
+    买退烧药: [0.98, 0.05, 0, 0],
+    牛奶买好了: [0, 1, 0, 0],
+    买牛奶: [0, 1, 0, 0],
+    买酸奶: [0, 0.99, 0, 0],
+    乳制品: [0, 1, 0, 0],
+  };
+  const embedder: Embedder = {
+    name: "fake",
+    async embed(texts) {
+      return texts.map((text) => vectors[text] ?? [0, 0, 0, 1]);
+    },
+  };
+  const scorer = createSemanticScorer(embedder);
+
+  const { agent, store, requests } = await setup(
+    t,
+    [
+      { calls: [{ name: "add_task", args: { title: "买退烧药" } }] },
+      { calls: [{ name: "add_task", args: { title: "买牛奶" } }] },
+      { calls: [{ name: "add_task", args: { title: "买酸奶" } }] },
+      { content: "记好了。" },
+      // 「布洛芬」字面上和「买退烧药」毫无重叠，只有语义层能对上
+      { calls: [{ name: "set_task_done", args: { tasks: ["布洛芬买好了"] } }] },
+      { content: "已标记完成。" },
+      // 「牛奶」词法就能唯一定位到「买牛奶」，语义层不该介入把它变成歧义
+      { calls: [{ name: "set_task_done", args: { tasks: ["牛奶买好了"] } }] },
+      { content: "已标记完成。" },
+      // 「乳制品」对两条都同义，应当反问而不是猜
+      { calls: [{ name: "set_task_done", args: { tasks: ["乳制品"] } }] },
+      { content: "「买牛奶」和「买酸奶」你都指哪一条？" },
+    ],
+    { scorer },
+  );
+
+  await agent.reply([{ role: "user", content: "记三条任务" }]);
+  assert.deepEqual(titles(store.list()), ["买退烧药", "买牛奶", "买酸奶"]);
+
+  await agent.reply([{ role: "user", content: "布洛芬买好了" }]);
+  const afterFirst = store.list();
+  assert.equal(afterFirst[0].done, true, "语义层应把「布洛芬」对到「买退烧药」");
+  assert.equal(afterFirst[1].done, false);
+
+  await agent.reply([{ role: "user", content: "牛奶买好了" }]);
+  const afterSecond = store.list();
+  assert.equal(afterSecond[1].done, true, "词法已能唯一定位时不该被语义层改写");
+  assert.equal(afterSecond[2].done, false);
+
+  await agent.reply([{ role: "user", content: "乳制品买好了" }]);
+  const afterThird = store.list();
+  assert.equal(afterThird[2].done, false, "两条都同义时必须反问");
+  assert.match(toolMessages(requests.at(-1)), /对应多条任务/);
 });
 
 test("模型反复调用工具时会中止在轮数上限，并把清单还给用户", async (t) => {

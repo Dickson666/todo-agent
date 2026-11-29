@@ -6,7 +6,14 @@ import {
   taskMeta,
   type Task,
 } from "../shared/task.ts";
-import { describeTaskRef, normalizeTitle, resolveTaskRef, type MatchVia } from "./task-ref.ts";
+import type { SemanticScorer } from "./embeddings.ts";
+import {
+  describeTaskRef,
+  normalizeTitle,
+  resolveTaskRef,
+  type MatchVia,
+  type TaskRef,
+} from "./task-ref.ts";
 import type { TaskChanges, TaskInput, TaskStore } from "./task-store.ts";
 
 /**
@@ -206,11 +213,34 @@ const filterLabels: Record<string, string> = {
 };
 
 export interface ToolRunner {
-  execute(call: ToolCall): ToolOutcome;
+  execute(call: ToolCall): Promise<ToolOutcome>;
 }
 
-export function createToolRunner(store: TaskStore, today: string): ToolRunner {
+export interface ToolRunnerOptions {
+  /** 可选的语义打分（embedding 层）。只有词法信号不够时才会用到。 */
+  scorer?: SemanticScorer;
+}
+
+export function createToolRunner(
+  store: TaskStore,
+  today: string,
+  options: ToolRunnerOptions = {},
+): ToolRunner {
   const list = () => store.list();
+  const scorer = options.scorer;
+
+  /** 解析指代：先词法；词法不够时叠加语义分。语义层出错只记日志，不影响主流程。 */
+  async function resolveRef(raw: string): Promise<TaskRef> {
+    const tasks = list();
+    if (!scorer) return resolveTaskRef(tasks, raw);
+    let semantic: Map<string, number> | undefined;
+    try {
+      semantic = await scorer.score(raw, tasks);
+    } catch (error) {
+      console.warn("[agent] 语义匹配不可用，本次退回词法匹配", error);
+    }
+    return resolveTaskRef(tasks, raw, semantic);
+  }
 
   function board(): string {
     return formatTaskSnapshot(list(), today);
@@ -239,7 +269,7 @@ export function createToolRunner(store: TaskStore, today: string): ToolRunner {
     };
   }
 
-  function addTask(args: Record<string, unknown>): ToolOutcome {
+  async function addTask(args: Record<string, unknown>): Promise<ToolOutcome> {
     const parsed = addTaskArgs.safeParse(args);
     if (!parsed.success) return fail(`参数无效：${describeInputError(parsed.error)}`);
 
@@ -264,7 +294,7 @@ export function createToolRunner(store: TaskStore, today: string): ToolRunner {
 
     let parentId: string | undefined;
     if (parsed.data.parent) {
-      const parent = resolveTaskRef(list(), parsed.data.parent);
+      const parent = await resolveRef(parsed.data.parent);
       if (parent.kind !== "found") {
         return fail(`父任务没确定：${describeTaskRef(list(), parent, parsed.data.parent)}`);
       }
@@ -298,7 +328,7 @@ export function createToolRunner(store: TaskStore, today: string): ToolRunner {
     return list().find((task) => task.id === parentId)?.title ?? "";
   }
 
-  function updateTask(args: Record<string, unknown>): ToolOutcome {
+  async function updateTask(args: Record<string, unknown>): Promise<ToolOutcome> {
     const parsed = updateTaskArgs.safeParse(args);
     if (!parsed.success) return fail(`参数无效：${describeInputError(parsed.error)}`);
     const changes: TaskChanges = {};
@@ -325,14 +355,14 @@ export function createToolRunner(store: TaskStore, today: string): ToolRunner {
       pending += 1;
     }
 
-    const target = resolveTaskRef(list(), parsed.data.task);
+    const target = await resolveRef(parsed.data.task);
     if (target.kind !== "found") return fail(describeTaskRef(list(), target, parsed.data.task));
 
     if (parsed.data.parent !== undefined) {
       if (parsed.data.parent.trim().toLowerCase() === clearWord) {
         changes.parentId = null;
       } else {
-        const parent = resolveTaskRef(list(), parsed.data.parent);
+        const parent = await resolveRef(parsed.data.parent);
         if (parent.kind !== "found") {
           return fail(`父任务没确定：${describeTaskRef(list(), parent, parsed.data.parent)}`);
         }
@@ -372,7 +402,7 @@ export function createToolRunner(store: TaskStore, today: string): ToolRunner {
     );
   }
 
-  function setTaskDone(args: Record<string, unknown>): ToolOutcome {
+  async function setTaskDone(args: Record<string, unknown>): Promise<ToolOutcome> {
     const parsed = setDoneArgs.safeParse(args);
     if (!parsed.success) return fail(`参数无效：${describeInputError(parsed.error)}`);
     const refs = collectRefs(parsed.data);
@@ -384,7 +414,7 @@ export function createToolRunner(store: TaskStore, today: string): ToolRunner {
     const warnings: string[] = [];
     const resolutions: { id: string; raw: string; via: MatchVia }[] = [];
     for (const ref of refs) {
-      const resolved = resolveTaskRef(list(), ref);
+      const resolved = await resolveRef(ref);
       if (resolved.kind === "found") {
         if (!targets.some((task) => task.id === resolved.task.id)) targets.push(resolved.task);
         resolutions.push({ id: resolved.task.id, raw: ref, via: resolved.via });
@@ -496,7 +526,7 @@ export function createToolRunner(store: TaskStore, today: string): ToolRunner {
     return learned;
   }
 
-  function deleteTasks(args: Record<string, unknown>): ToolOutcome {
+  async function deleteTasks(args: Record<string, unknown>): Promise<ToolOutcome> {
     const parsed = deleteArgs.safeParse(args);
     if (!parsed.success) return fail(`参数无效：${describeInputError(parsed.error)}`);
     const refs = collectRefs(parsed.data);
@@ -506,7 +536,7 @@ export function createToolRunner(store: TaskStore, today: string): ToolRunner {
     const ids: string[] = [];
     const warnings: string[] = [];
     for (const ref of refs) {
-      const resolved = resolveTaskRef(list(), ref);
+      const resolved = await resolveRef(ref);
       if (resolved.kind === "found") {
         if (!ids.includes(resolved.task.id)) ids.push(resolved.task.id);
       } else {
@@ -549,7 +579,7 @@ export function createToolRunner(store: TaskStore, today: string): ToolRunner {
   }
 
   return {
-    execute(call) {
+    async execute(call) {
       const args = parseArguments(call.arguments);
       if (!args.ok) return fail(`工具参数不是有效的 JSON（${args.error}），请重新生成参数。`);
       switch (call.name) {

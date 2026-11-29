@@ -87,7 +87,11 @@ function aliasMatches(task: Task, wanted: string): boolean {
   return (task.aliases ?? []).some((alias) => normalizeTitle(alias) === wanted);
 }
 
-export function resolveTaskRef(tasks: Task[], raw: string): TaskRef {
+export function resolveTaskRef(
+  tasks: Task[],
+  raw: string,
+  semantic?: Map<string, number>,
+): TaskRef {
   const ref = cleanRef(raw);
   if (ref.length === 0 || tasks.length === 0) return missing();
 
@@ -123,33 +127,53 @@ export function resolveTaskRef(tasks: Task[], raw: string): TaskRef {
   if (aliased.length === 1) return found(aliased[0], "alias");
   if (aliased.length > 1) return { kind: "ambiguous", candidates: aliased };
 
-  const scored = tasks
-    .map((task) => ({ task, score: scoreTitle(normalizeTitle(task.title), wanted) }))
-    .sort((left, right) => right.score - left.score);
-  const strong = scored.filter((entry) => entry.score >= strongScore);
+  // 相似度的判定规则抽成一个函数，词法分和语义分都要过同一套阈值。
+  const pick = (scored: { task: Task; score: number }[]): TaskRef => {
+    const sorted = [...scored].sort((left, right) => right.score - left.score);
+    const strong = sorted.filter((entry) => entry.score >= strongScore);
 
-  if (strong.length === 1) {
-    const runnerUp = scored.find((entry) => entry.task.id !== strong[0].task.id)?.score ?? 0;
-    if (strong[0].score - runnerUp >= margin || runnerUp < weakScore) {
-      return found(strong[0].task, "similar");
+    if (strong.length === 1) {
+      const runnerUp = sorted.find((entry) => entry.task.id !== strong[0].task.id)?.score ?? 0;
+      if (strong[0].score - runnerUp >= margin || runnerUp < weakScore) {
+        return found(strong[0].task, "similar");
+      }
+      return {
+        kind: "ambiguous",
+        candidates: [
+          strong[0].task,
+          ...sorted
+            .slice(1)
+            .filter((entry) => entry.score >= weakScore)
+            .map((entry) => entry.task),
+        ],
+      };
     }
-    return {
-      kind: "ambiguous",
-      candidates: [
-        strong[0].task,
-        ...scored
-          .slice(1)
-          .filter((entry) => entry.score >= weakScore)
-          .map((entry) => entry.task),
-      ],
-    };
-  }
-  if (strong.length > 1)
-    return { kind: "ambiguous", candidates: strong.map((entry) => entry.task) };
+    if (strong.length > 1) {
+      return { kind: "ambiguous", candidates: strong.map((entry) => entry.task) };
+    }
 
-  // 没有足够像的：把最接近的几条作为候选交回去，让模型带着选项问用户。
-  const nearby = scored.filter((entry) => entry.score >= weakScore).slice(0, 3);
-  return missing(nearby.map((entry) => entry.task));
+    // 没有足够像的：把最接近的几条作为候选交回去，让模型带着选项问用户。
+    const nearby = sorted.filter((entry) => entry.score >= weakScore).slice(0, 3);
+    return missing(nearby.map((entry) => entry.task));
+  };
+
+  // 第一步只用词法分：能给出结论（唯一命中或歧义）就返回，语义层不改动既有判定。
+  const lexical = tasks.map((task) => ({
+    task,
+    score: scoreTitle(normalizeTitle(task.title), wanted),
+  }));
+  const lexicalResult = pick(lexical);
+  if (lexicalResult.kind !== "missing" || !semantic) return lexicalResult;
+
+  // 第二步：词法完全没找到时才叠加语义分。语义层可以给出「唯一命中」，也可以给出「多条
+  // 相似、请反问」；但它不能推翻词法已经确定的结论——embedding 分不清「同一实体的不同
+  // 叫法」和「同一类事物的不同实体」（牛奶 / 酸奶 余弦也很高）。
+  const merged = lexical.map(({ task, score }) => ({
+    task,
+    score: Math.max(score, semantic.get(task.id) ?? 0),
+  }));
+  const semanticResult = pick(merged);
+  return semanticResult.kind === "missing" ? lexicalResult : semanticResult;
 }
 
 /** 把「找不到 / 不唯一」翻译成模型能照着回话的中文提示。 */

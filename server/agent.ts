@@ -1,6 +1,7 @@
 import type { ChatMessage } from "../shared/chat.ts";
 import { formatTaskBoard, localDateString } from "../shared/task.ts";
 import { createToolRunner, toolDefinitions } from "./agent-tools.ts";
+import { createSemanticScorerFromEnv, type SemanticScorer } from "./embeddings.ts";
 import {
   createModelChat,
   ModelConfigurationError,
@@ -21,6 +22,11 @@ export interface AgentOptions {
   tasks: TaskStore;
   /** 便于测试注入假的模型调用；不传就用真实的 DeepSeek 客户端。 */
   chat?: ModelChat;
+  /**
+   * 可选的语义打分（embedding）。不传就按环境变量决定：默认关闭，只用词法匹配。
+   * 开了之后也只作为候选分数参与，命中与否仍由 task-ref.ts 的阈值和反问规则决定。
+   */
+  scorer?: SemanticScorer;
   now?: () => Date;
 }
 
@@ -28,13 +34,14 @@ export interface Agent {
   reply(messages: ChatMessage[]): Promise<string>;
 }
 
-export function createAgent({ tasks, chat, now = () => new Date() }: AgentOptions): Agent {
+export function createAgent({ tasks, chat, scorer, now = () => new Date() }: AgentOptions): Agent {
   const runChat = chat ?? createModelChat();
+  const semanticScorer = scorer ?? createSemanticScorerFromEnv();
 
   return {
     async reply(messages) {
       try {
-        return await converse(messages, runChat, tasks, localDateString(now()));
+        return await converse(messages, runChat, tasks, localDateString(now()), semanticScorer);
       } catch (error) {
         console.error("[agent] 处理对话失败", error);
         return describeFailure(error);
@@ -48,12 +55,13 @@ async function converse(
   runChat: ModelChat,
   tasks: TaskStore,
   today: string,
+  scorer: SemanticScorer | undefined,
 ): Promise<string> {
   const conversation: ModelMessage[] = [
     { role: "system", content: buildSystemPrompt(tasks.list(), today) },
     ...toModelMessages(messages),
   ];
-  const runner = createToolRunner(tasks, today);
+  const runner = createToolRunner(tasks, today, { scorer });
   let changed = false;
   let listed = false;
 
@@ -75,7 +83,7 @@ async function converse(
     });
 
     for (const call of turn.toolCalls) {
-      const outcome = runner.execute(call);
+      const outcome = await runner.execute(call);
       changed = changed || outcome.changed;
       listed = listed || outcome.listed;
       conversation.push({
