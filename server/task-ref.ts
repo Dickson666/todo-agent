@@ -166,19 +166,26 @@ export function resolveTaskRef(
   return semanticResult.kind === "missing" ? lexicalResult : semanticResult;
 }
 
-/** 把「找不到 / 不唯一」翻译成模型能照着回话的中文提示。 */
+/**
+ * 把「找不到 / 不唯一」翻译成模型能照着回话的中文提示。
+ * 反问本来就是要跟用户确认「是不是这条」，所以顺带提醒模型：如果两边是同一个词的两种叫法，
+ * 确认之后可以调用 learn_synonym 记下来（调用与否仍由模型判断）。
+ */
+const learnHint =
+  "如果用户确认就是他说的那条，且两边是同一个词的两种叫法（如布洛芬/退烧药），可以调用 learn_synonym 记下来。";
+
 export function describeTaskRef(tasks: Task[], ref: TaskRef, raw: string): string {
   if (ref.kind === "ambiguous") {
     const names = ref.candidates
       .map((task) => `${task.title}（#${shortId(task.id, tasks)}）`)
       .join("、");
-    return `「${raw}」对应多条任务：${names}。请向用户确认指的是哪一条，不要猜测。`;
+    return `「${raw}」对应多条任务：${names}。请向用户确认指的是哪一条，不要猜测。${learnHint}`;
   }
   if (ref.kind === "missing" && ref.suggestions.length > 0) {
     const names = ref.suggestions
       .map((task) => `${task.title}（#${shortId(task.id, tasks)}）`)
       .join("、");
-    return `清单里没有完全匹配「${raw}」的任务，最接近的是 ${names}。请向用户确认是不是这一条，不要直接改。`;
+    return `清单里没有完全匹配「${raw}」的任务，最接近的是 ${names}。请向用户确认是不是这一条，不要直接改。${learnHint}`;
   }
   return `清单里没有找到「${raw}」。可以调用 list_tasks 查看现有任务，或向用户确认是否需要新建。`;
 }

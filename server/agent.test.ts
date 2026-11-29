@@ -161,6 +161,9 @@ test("指代不唯一时把候选交给模型反问，不改动任何任务", as
 
   assert.match(answer, /哪一条/);
   assert.match(toolMessages(requests.at(-1)), /对应多条任务/);
+  // 反问的同时要把「这是学习时机」提示给模型，调用与否由模型决定
+  assert.match(toolMessages(requests.at(-1)), /learn_synonym/);
+  assert.match(String(requests.at(-1)?.messages[0]?.content), /反问就是学习时机/);
   assert.deepEqual(
     store.list().map((task) => task.done),
     [false, false],
