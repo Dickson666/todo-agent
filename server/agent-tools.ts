@@ -142,7 +142,7 @@ export const toolDefinitions: ToolDefinition[] = [
           snooze_minutes: {
             type: ["number", "string"],
             description:
-              "把提醒推迟多少分钟（用户说「晚点再提醒」「10 分钟后再提醒我」时用）；传 none 取消推迟。",
+              "把提醒推迟多少分钟，从「现在」起算（用户说「晚点再提醒」「10 分钟后再提醒我」时用）；传 none 取消推迟。回复里说的时间要和你传的值一致。",
           },
           priority: { type: "string", enum: ["high", "medium", "low", "none"] },
           effort: { type: "string", enum: ["small", "medium", "large", "none"] },

@@ -1,5 +1,5 @@
 import type { ChatMessage } from "../shared/chat.ts";
-import { formatTaskBoard, localDateString } from "../shared/task.ts";
+import { formatMoment, formatTaskBoard, localDateString } from "../shared/task.ts";
 import { createToolRunner, toolDefinitions } from "./agent-tools.ts";
 import { createSemanticScorerFromEnv, type SemanticScorer } from "./embeddings.ts";
 import {
@@ -88,7 +88,10 @@ async function converse(
 ): Promise<string> {
   const today = localDateString(at);
   const conversation: ModelMessage[] = [
-    { role: "system", content: buildSystemPrompt(tasks.list(), today, options) },
+    {
+      role: "system",
+      content: buildSystemPrompt(tasks.list(), today, { ...options, now: formatMoment(at) }),
+    },
     ...toModelMessages(messages),
   ];
   const runner = createToolRunner(tasks, today, {
@@ -139,15 +142,26 @@ async function converse(
 function toModelMessages(messages: ChatMessage[]): ModelMessage[] {
   return messages.slice(-maxHistoryMessages).map((message) => ({
     role: message.role,
-    content:
+    // 历史里的清单是服务端拼上去的，发给模型前去掉，否则它会照着这个格式自己再画一遍。
+    content: stripBoard(
       message.content.length > maxMessageChars
         ? message.content.slice(0, maxMessageChars) + "…"
         : message.content,
+    ),
   }));
 }
 
+/** 去掉回复里由服务端追加的清单块（以 📋 开头的那段）。 */
+function stripBoard(text: string): string {
+  const marker = text.search(/(^|\n)\s*📋/);
+  return marker >= 0 ? text.slice(0, marker).trim() : text;
+}
+
 function withBoard(text: string, showBoard: boolean, tasks: TaskStore, today: string): string {
-  const body = text.length > 0 ? text : showBoard ? "好了，清单已更新。" : "我在的，想记点什么？";
+  // 模型偶尔会自己照着历史画一遍清单，这里先把它画的删掉，清单只由服务端追加。
+  const cleaned = stripBoard(text).trim();
+  const body =
+    cleaned.length > 0 ? cleaned : showBoard ? "好了，清单已更新。" : "我在的，想记点什么？";
   if (!showBoard) return body;
   return `${body}\n\n${formatTaskBoard(tasks.list(), today)}`;
 }

@@ -316,7 +316,7 @@ test("截止日期：支持「今天到期」查询，非法日期不会写进�
   );
 
   const answer = await agent.reply([{ role: "user", content: "今天有哪些任务到期？" }]);
-  assert.match(String(requests[0].messages[0].content), /今天是 2026-03-05/);
+  assert.match(String(requests[0].messages[0].content), /现在是 2026-03-05 09:00/);
   assert.match(requests.map(toolMessages).join("\n"), /日期「2026-02-30」不存在/);
   // today 过滤只命中今天到期的任务，逾期任务单独标注；回复末尾仍然给出完整清单。
   assert.match(toolMessages(requests.at(-1)), /今天到期：1 条/);
