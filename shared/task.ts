@@ -34,7 +34,11 @@ export interface Task {
   remindMinutesBefore?: number;
   /** 事件进行中不要打扰（如考试）：改成结束后再发一句。 */
   quietDuring?: boolean;
-  /** 调度器最后发出的提醒标识，用来保证同一条提醒只发一次（跨重启生效）。 */
+  /** 用户说「晚点再提醒我」时，提醒推迟到的时刻（YYYY-MM-DD HH:mm）。 */
+  snoozedUntil?: string;
+  /** 已经发过的提醒标识，同一条只发一次（数组是因为一条任务可能有多种提醒）。 */
+  sentReminderKeys?: string[];
+  /** 兼容旧数据：等价于 sentReminderKeys 里的一项。 */
   lastReminderKey?: string;
   /** 父任务 id；有值时这是一条子任务。 */
   parentId?: string;

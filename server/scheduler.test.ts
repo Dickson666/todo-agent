@@ -132,6 +132,77 @@ test("不同时刻的多条任务会分别提醒", async (t) => {
   );
 });
 
+test("用户说晚点再提醒：到点发一次，推迟状态清掉，不会和原提醒重复", async (t) => {
+  const { tasks, inbox } = await setup(t);
+  const task = tasks.create({ title: "交周报", dueDate: "2026-03-05", dueTime: "18:00" });
+
+  const first = createScheduler({
+    tasks,
+    inbox,
+    notify: async () => "该交周报了。",
+    now: () => at(3, 5, 18, 0),
+  });
+  assert.equal(await first.tick(), 1);
+
+  // 用户说「10 分钟后再提醒」：只推迟时刻，已发过的标记保留
+  tasks.update(task.id, { snoozedUntil: "2026-03-05 18:10" });
+
+  const second = createScheduler({
+    tasks,
+    inbox,
+    notify: async (instruction) =>
+      instruction.includes("推迟") ? "再提醒一次：交周报。" : "不该发",
+    now: () => at(3, 5, 18, 10),
+  });
+  assert.equal(await second.tick(), 1);
+  const events = inbox.since(0);
+  assert.equal(events.length, 2);
+  assert.match(events[1].message, /再提醒一次/);
+
+  // 推迟状态已清掉，之后再扫也不会重复
+  assert.equal(tasks.get(task.id)?.snoozedUntil, undefined);
+  assert.equal(await second.tick(), 0);
+  assert.equal(inbox.since(0).length, 2);
+});
+
+test("逾期任务每天早上汇总一条，不逐条催", async (t) => {
+  const { tasks, inbox } = await setup(t);
+  // 三条都关了提醒 → 不该有汇总
+  tasks.create({ title: "交周报", dueDate: "2026-03-01", remind: "off" });
+  tasks.create({ title: "交房租", dueDate: "2026-03-02", remind: "off" });
+  tasks.create({ title: "买牛奶", dueDate: "2026-03-03", remind: "off" });
+  const quiet = createScheduler({
+    tasks,
+    inbox,
+    notify: async () => "不该发",
+    now: () => at(3, 5, 9, 0),
+  });
+  assert.equal(await quiet.tick(), 0);
+
+  tasks.create({ title: "交房租（要提醒）", dueDate: "2026-03-02" });
+
+  const scheduler = createScheduler({
+    tasks,
+    inbox,
+    notify: async (instruction) =>
+      instruction.includes("逾期") ? "有 1 条任务逾期了。" : "不该发",
+    now: () => at(3, 5, 9, 0),
+  });
+
+  assert.equal(await scheduler.tick(), 1);
+  const events = inbox.since(0);
+  assert.equal(events.length, 1);
+  assert.match(events[0].message, /逾期/);
+  assert.deepEqual(
+    events[0].entries.map((entry) => entry.taskTitle),
+    ["已逾期任务汇总", "交房租（要提醒）"],
+  );
+
+  // 同一天再扫不会重复发
+  assert.equal(await scheduler.tick(), 0);
+  assert.equal(inbox.since(0).length, 1);
+});
+
 test("同一分钟到期的多条任务合并成一条提醒，不刷屏", async (t) => {
   const { tasks, inbox } = await setup(t);
   tasks.create({ title: "交周报", dueDate: "2026-03-05", dueTime: "09:00" });

@@ -52,14 +52,7 @@ export function createAgent({
   return {
     async reply(messages) {
       try {
-        return await converse(
-          messages,
-          runChat,
-          tasks,
-          localDateString(now()),
-          semanticScorer,
-          synonyms,
-        );
+        return await converse(messages, runChat, tasks, now(), semanticScorer, synonyms);
       } catch (error) {
         console.error("[agent] 处理对话失败", error);
         return describeFailure(error);
@@ -75,7 +68,7 @@ export function createAgent({
         [{ role: "user", content: instruction }],
         runChat,
         tasks,
-        localDateString(now()),
+        now(),
         semanticScorer,
         synonyms,
         { proactive: true },
@@ -88,11 +81,12 @@ async function converse(
   messages: ChatMessage[],
   runChat: ModelChat,
   tasks: TaskStore,
-  today: string,
+  at: Date,
   scorer: SemanticScorer | undefined,
   synonyms: SynonymStore | undefined,
   options: { proactive?: boolean } = {},
 ): Promise<string> {
+  const today = localDateString(at);
   const conversation: ModelMessage[] = [
     { role: "system", content: buildSystemPrompt(tasks.list(), today, options) },
     ...toModelMessages(messages),
@@ -101,6 +95,7 @@ async function converse(
     scorer,
     synonyms,
     userText: messages.at(-1)?.content ?? "",
+    now: at,
   });
   let changed = false;
   let listed = false;

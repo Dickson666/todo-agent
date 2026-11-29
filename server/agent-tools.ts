@@ -1,5 +1,6 @@
 import { z } from "zod";
 import {
+  formatMoment,
   formatTaskSnapshot,
   orderTaskLines,
   parseLocalDate,
@@ -138,6 +139,11 @@ export const toolDefinitions: ToolDefinition[] = [
             type: ["boolean", "string"],
             description: "事件进行中不打扰；传 none 清除。",
           },
+          snooze_minutes: {
+            type: ["number", "string"],
+            description:
+              "把提醒推迟多少分钟（用户说「晚点再提醒」「10 分钟后再提醒我」时用）；传 none 取消推迟。",
+          },
           priority: { type: "string", enum: ["high", "medium", "low", "none"] },
           effort: { type: "string", enum: ["small", "medium", "large", "none"] },
           parent: { type: "string", description: "新的父任务；传 none 表示取消子任务关系。" },
@@ -263,6 +269,7 @@ const updateTaskArgs = z.object({
   remind: remindArg.optional(),
   remind_minutes_before: minutesArg.optional(),
   quiet_during: z.union([z.boolean(), z.literal(clearWord)]).optional(),
+  snooze_minutes: z.union([z.number().int().min(1).max(1440), z.literal(clearWord)]).optional(),
   priority: priorityArg.optional(),
   effort: effortArg.optional(),
   parent: z.string().optional(),
@@ -308,6 +315,8 @@ export interface ToolRunnerOptions {
   synonyms?: SynonymStore;
   /** 用户这一轮的原话，用来校验「要学的说法」真的出自用户嘴里。 */
   userText?: string;
+  /** 当前时刻，「晚点再提醒」按它往后推。 */
+  now?: Date;
 }
 
 export function createToolRunner(
@@ -319,6 +328,7 @@ export function createToolRunner(
   const scorer = options.scorer;
   const synonyms = options.synonyms;
   const userText = options.userText ?? "";
+  const now = options.now ?? new Date();
 
   /** 解析指代：先词法；词法不够时叠加语义分。语义层出错只记日志，不影响主流程。 */
   async function resolveRef(raw: string): Promise<TaskRef> {
@@ -500,6 +510,18 @@ export function createToolRunner(
     if (parsed.data.quiet_during !== undefined) {
       changes.quietDuring =
         parsed.data.quiet_during === clearWord ? null : parsed.data.quiet_during;
+      pending += 1;
+    }
+    if (parsed.data.snooze_minutes !== undefined) {
+      if (parsed.data.snooze_minutes === clearWord) {
+        changes.snoozedUntil = null;
+      } else {
+        // 「晚点再提醒」：推到一个具体时刻。已发过的提醒标记保留着，
+        // 调度器会用一条独立的推迟提醒把这件事补上，不会和原提醒重复。
+        changes.snoozedUntil = formatMoment(
+          new Date(now.getTime() + parsed.data.snooze_minutes * 60_000),
+        );
+      }
       pending += 1;
     }
     if (parsed.data.effort !== undefined) {

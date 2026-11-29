@@ -98,8 +98,10 @@ EMBEDDING_PROVIDER=local     # 需要先 npm i @huggingface/transformers，首�
 - **时间粒度**：`dueDate`（YYYY-MM-DD）+ 可选 `dueTime`（HH:mm）；起-止事件再加 `startDate` / `startTime` 作为开始，`dueDate` / `dueTime` 作为结束。
 - **什么时候提醒**：用户明确说了时间 → 到点提醒（`remindMinutesBefore: 0`）；给了提前量 → 提前提醒；起-止事件默认结束前 10 分钟；事件进行中不能打扰（如考试）→ `quietDuring: true`，改成结束后 5 分钟发一句；只有日期 → 当天早上 9 点。
 - **不提醒**：用户说「不用提醒」→ `remind: "off"`；任务已完成也不提醒。
+- **晚点再提醒**：用户说「10 分钟后再提醒」→ `update_task` 的 `snooze_minutes`；推迟时刻之前完全不打扰，推迟提醒发出后会把原来那条一并标记为已发，不重复。
+- **逾期汇总**：每天早上一句「有 N 条任务已逾期」（关掉提醒的任务不算在内），比逐条催更克制。
 - **怎么送到用户手里**：`server/scheduler.ts` 每 30 秒扫一遍，把「该提醒什么」交给模型写一句人话，写进收件箱（`data/reminders.json`）；网页每 15 秒轮询 `GET /api/reminders?after=<cursor>`，把它当成小明的消息插进对话。配了 `REMINDER_WEBHOOK_URL` 时，同一条提醒还会 POST 到那个地址（接硬件、邮件网关、群机器人）。
-- **不会重复打扰**：每条提醒有幂等键，存在任务的 `lastReminderKey` 里，重启也不会重复发；错过超过 6 小时的提醒不再补发，避免重启时把老任务一次性全播出来。
+- **不会重复打扰**：每条提醒有幂等键，存在任务的 `sentReminderKeys` 里，重启也不会重复发；同一分钟的多条会合并成一条；错过超过 6 小时的提醒不再补发（逾期汇总给 12 小时）。
 
 ## 本地检查
 

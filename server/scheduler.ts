@@ -1,8 +1,10 @@
 import type { Task } from "../shared/task.ts";
-import type { TaskStore } from "./task-store.ts";
-import type { ReminderEvent, ReminderInbox } from "./reminder-inbox.ts";
+import type { TaskChanges, TaskStore } from "./task-store.ts";
+import type { ReminderEntry, ReminderEvent, ReminderInbox } from "./reminder-inbox.ts";
 import {
   fallbackMessage,
+  overdueDigestTaskId,
+  planOverdueDigest,
   planReminder,
   type ReminderKind,
   type ReminderPlan,
@@ -76,12 +78,56 @@ export function createScheduler({
   let timer: ReturnType<typeof setInterval> | undefined;
   let running = false;
 
+  /** 把「已发过」的标识写回任务；推迟过的提醒发完就清掉推迟状态。 */
+  function markSent(task: Task, plan: ReminderPlan): boolean {
+    const keys = [...(task.sentReminderKeys ?? []), plan.key];
+    // 推迟提醒发出去后，原本那条也不再重发。
+    if (plan.alsoMarkKey) keys.push(plan.alsoMarkKey);
+    const changes: TaskChanges = {
+      sentReminderKeys: keys.slice(-5),
+      lastReminderKey: plan.key,
+    };
+    if (plan.snoozed) changes.snoozedUntil = null;
+    return Boolean(tasks.update(task.id, changes));
+  }
+
+  async function compose(instruction: string, fallback: string): Promise<string> {
+    try {
+      const text = (await notify(instruction)).trim();
+      return text.length > 0 ? text : fallback;
+    } catch (error) {
+      console.warn("[reminders] 生成提醒文案失败，改用兜底文案", error);
+      return fallback;
+    }
+  }
+
+  async function deliver(event: ReminderEvent) {
+    for (const channel of channels) {
+      try {
+        await channel.send(event);
+      } catch (error) {
+        console.warn(`[reminders] 通道 ${channel.name} 发送失败`, error);
+      }
+    }
+  }
+
+  /** 逾期汇总靠收件箱里已有的记录做幂等：同一天的同一条不重复发。 */
+  function digestAlreadySent(at: string): boolean {
+    return inbox
+      .since(0)
+      .some(
+        (event) =>
+          event.at === at && event.entries.some((entry) => entry.taskId === overdueDigestTaskId),
+      );
+  }
+
   async function tick(): Promise<number> {
     if (running) return 0;
     running = true;
     try {
       const current = now();
-      const plans = tasks.list().flatMap((task) => {
+      const snapshot = tasks.list();
+      const plans = snapshot.flatMap((task) => {
         const plan = planReminder(task, current);
         return plan ? [{ task, plan }] : [];
       });
@@ -96,24 +142,13 @@ export function createScheduler({
 
       let sent = 0;
       for (const [at, group] of groups) {
-        // 先落幂等键：即使后面模型或通道出错，也不会在同一条提醒上反复重试。
-        const marked = group.filter(({ task, plan }) =>
-          Boolean(tasks.update(task.id, { lastReminderKey: plan.key })),
-        );
+        // 先落「已发过」：即使后面模型或通道出错，也不会在同一条提醒上反复重试。
+        const marked = group.filter(({ task, plan }) => markSent(task, plan));
         if (marked.length === 0) continue;
 
         const instruction =
           marked.length === 1 ? marked[0].plan.instruction : mergeInstruction(marked);
-        const fallback = fallbackFor(marked);
-
-        let message: string;
-        try {
-          message = (await notify(instruction)).trim();
-          if (message.length === 0) message = fallback;
-        } catch (error) {
-          console.warn("[reminders] 生成提醒文案失败，改用兜底文案", error);
-          message = fallback;
-        }
+        const message = await compose(instruction, fallbackFor(marked));
 
         const event = inbox.add({
           entries: marked.map(({ task, plan }) => ({
@@ -126,15 +161,31 @@ export function createScheduler({
           message,
         });
         sent += 1;
-
-        for (const channel of channels) {
-          try {
-            await channel.send(event);
-          } catch (error) {
-            console.warn(`[reminders] 通道 ${channel.name} 发送失败`, error);
-          }
-        }
+        await deliver(event);
       }
+
+      // 逾期汇总：每天一条，把「催命」收敛成早上一句话。
+      const digest = planOverdueDigest(snapshot, current);
+      if (digest && !digestAlreadySent(digest.at)) {
+        const message = await compose(digest.instruction, digest.fallback);
+        const entries: ReminderEntry[] = [
+          { taskId: overdueDigestTaskId, taskTitle: "已逾期任务汇总", kind: "day" },
+          ...digest.tasks.map((task) => ({
+            taskId: task.id,
+            taskTitle: task.title,
+            kind: "day" as const,
+          })),
+        ];
+        const event = inbox.add({
+          entries,
+          at: digest.at,
+          createdAt: current.toISOString(),
+          message,
+        });
+        sent += 1;
+        await deliver(event);
+      }
+
       return sent;
     } finally {
       running = false;

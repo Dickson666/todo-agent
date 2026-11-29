@@ -29,6 +29,8 @@ const storedTask = z.looseObject({
   remind: z.enum(["auto", "off"]).optional(),
   remindMinutesBefore: z.number().int().min(0).max(1440).optional(),
   quietDuring: z.boolean().optional(),
+  snoozedUntil: z.string().optional(),
+  sentReminderKeys: z.array(z.string()).optional(),
   lastReminderKey: z.string().optional(),
   parentId: z.string().optional(),
 });
@@ -61,6 +63,8 @@ export interface TaskChanges {
   remind?: "auto" | "off" | null;
   remindMinutesBefore?: number | null;
   quietDuring?: boolean | null;
+  snoozedUntil?: string | null;
+  sentReminderKeys?: string[] | null;
   lastReminderKey?: string | null;
   parentId?: string | null;
 }
@@ -77,6 +81,8 @@ const changedFields = [
   "remind",
   "remindMinutesBefore",
   "quietDuring",
+  "snoozedUntil",
+  "sentReminderKeys",
   "lastReminderKey",
   "parentId",
 ] as const;
@@ -88,6 +94,8 @@ const changedFields = [
 export function publicTask(task: Task): Task {
   const clone = { ...(task as Task & { lastReminderKey?: string }) };
   delete clone.lastReminderKey;
+  delete clone.sentReminderKeys;
+  delete clone.snoozedUntil;
   return clone;
 }
 

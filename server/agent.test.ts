@@ -551,6 +551,32 @@ test("主动提醒：定时器叫醒智能体，只回一句话、不带清单",
   assert.doesNotMatch(text, /📋/);
 });
 
+test("「晚点再提醒」把提醒推迟到指定分钟后", async (t) => {
+  const { agent, store } = await setup(
+    t,
+    [
+      {
+        calls: [
+          {
+            name: "add_task",
+            args: { title: "交周报", due_date: "2026-03-05", due_time: "18:00" },
+          },
+        ],
+      },
+      { content: "记好了。" },
+      { calls: [{ name: "update_task", args: { task: "交周报", snooze_minutes: 10 } }] },
+      { content: "行，18:10 再提醒你。" },
+    ],
+    { now: fixedNow },
+  );
+
+  await agent.reply([{ role: "user", content: "记一条交周报，今天 18 点前" }]);
+  await agent.reply([{ role: "user", content: "晚点再提醒我" }]);
+
+  // fixedNow 是 09:00，推迟 10 分钟 → 09:10
+  assert.equal(store.list()[0].snoozedUntil, "2026-03-05 09:10");
+});
+
 test("模型反复调用工具时会中止在轮数上限，并把清单还给用户", async (t) => {
   const steps: ScriptStep[] = Array.from({ length: maxToolRounds + 3 }, (_, index) => ({
     calls: [{ name: "add_task", args: { title: `任务${index + 1}` } }],
