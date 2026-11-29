@@ -7,6 +7,7 @@ import { join } from "node:path";
 import { test, type TestContext } from "node:test";
 import type { ChatMessage } from "../shared/chat.ts";
 import { createApp } from "./app.ts";
+import { createMemoryReminderInbox } from "./reminder-inbox.ts";
 import { createJsonTaskStore } from "./task-store.ts";
 
 async function startTestApp(t: TestContext) {
@@ -14,8 +15,10 @@ async function startTestApp(t: TestContext) {
   t.after(() => rm(directory, { recursive: true, force: true }));
   const filename = join(directory, "tasks.json");
   const conversations: ChatMessage[][] = [];
+  const reminders = createMemoryReminderInbox();
   const app = createApp({
     tasks: createJsonTaskStore(filename),
+    reminders,
     async reply(messages) {
       conversations.push(messages);
       return "收到";
@@ -39,7 +42,7 @@ async function startTestApp(t: TestContext) {
     };
   }
 
-  return { request, conversations, filename };
+  return { request, conversations, filename, reminders };
 }
 
 test("任务 API 可以创建、列出、修改和删除任务", async (t) => {
@@ -120,6 +123,98 @@ test("任务 API 支持优先级、工作量、截止日期和子任务，并拒
   const cleared = await request("PATCH", collection + "/" + parent.body.id, { priority: null });
   assert.equal(cleared.status, 200);
   assert.equal("priority" in cleared.body, false);
+});
+
+test("任务 API 支持时间点与起-止区间，并拒绝不成立的时间组合", async (t) => {
+  const { request } = await startTestApp(t);
+  const collection = "/api/tasks";
+
+  const exam = await request("POST", collection, {
+    title: "期末考试",
+    startDate: "2026-03-10",
+    startTime: "09:00",
+    dueDate: "2026-03-10",
+    dueTime: "11:00",
+  });
+  assert.equal(exam.status, 201);
+  assert.deepEqual(exam.body, {
+    id: exam.body.id,
+    title: "期末考试",
+    done: false,
+    startDate: "2026-03-10",
+    startTime: "09:00",
+    dueDate: "2026-03-10",
+    dueTime: "11:00",
+  });
+
+  const point = await request("POST", collection, {
+    title: "交周报",
+    dueDate: "2026-03-05",
+    dueTime: "18:00",
+  });
+  assert.equal(point.status, 201);
+  assert.equal(point.body.dueTime, "18:00");
+
+  // 时间必须配日期；起-止区间必须有结束；开始不能晚于结束。
+  assert.equal((await request("POST", collection, { title: "x", dueTime: "18:00" })).status, 400);
+  assert.equal((await request("POST", collection, { title: "x", startTime: "09:00" })).status, 400);
+  assert.equal(
+    (await request("POST", collection, { title: "x", startDate: "2026-03-10" })).status,
+    400,
+  );
+  assert.equal(
+    (
+      await request("POST", collection, {
+        title: "x",
+        startDate: "2026-03-10",
+        startTime: "15:00",
+        dueDate: "2026-03-10",
+        dueTime: "09:00",
+      })
+    ).status,
+    400,
+  );
+  assert.equal(
+    (await request("POST", collection, { title: "x", dueTime: "25:00", dueDate: "2026-03-05" }))
+      .status,
+    400,
+  );
+
+  // 只清开始时间会和已有结束时间对不上，应该被拒绝
+  assert.equal(
+    (await request("PATCH", collection + "/" + exam.body.id, { startDate: null })).status,
+    400,
+  );
+  // 清掉结束时间也没问题：只要不留下「有时间没日期」的半截状态
+  const cleared = await request("PATCH", collection + "/" + point.body.id, { dueTime: null });
+  assert.equal(cleared.status, 200);
+  assert.equal("dueTime" in cleared.body, false);
+});
+
+test("提醒接口按游标返回收件箱里的主动提醒", async (t) => {
+  const { request, reminders } = await startTestApp(t);
+  assert.deepEqual(await request("GET", "/api/reminders"), {
+    status: 200,
+    body: { reminders: [], cursor: 0 },
+  });
+
+  reminders.add({
+    taskId: "task-1",
+    taskTitle: "交周报",
+    kind: "due",
+    at: "2026-03-05 18:00",
+    createdAt: new Date("2026-03-05T10:00:00Z").toISOString(),
+    message: "该交周报了。",
+  });
+
+  const first = await request("GET", "/api/reminders?after=0");
+  assert.equal(first.status, 200);
+  assert.equal(first.body.reminders.length, 1);
+  assert.equal(first.body.reminders[0].message, "该交周报了。");
+
+  // 用上一次的游标再拉，不会重复拿到同一条
+  const next = await request("GET", "/api/reminders?after=" + String(first.body.cursor));
+  assert.deepEqual(next.body, { reminders: [], cursor: first.body.cursor });
 });
 
 test("删除父任务时一并删除子任务", async (t) => {

@@ -6,10 +6,14 @@ import { parseLocalDate, type Effort, type Priority, type Task } from "../shared
 
 export const prioritySchema = z.enum(["high", "medium", "low"]);
 export const effortSchema = z.enum(["small", "medium", "large"]);
-/** 截止日期只接受 YYYY-MM-DD，并且必须是真实存在的日期。 */
+/** 日期只接受 YYYY-MM-DD，并且必须是真实存在的日期。 */
 export const dueDateSchema = z
   .string()
   .refine((value) => parseLocalDate(value) !== undefined, "请使用 YYYY-MM-DD 格式的真实日期。");
+/** 时间只接受 24 小时制 HH:mm。 */
+export const timeSchema = z
+  .string()
+  .refine((value) => /^([01]\d|2[0-3]):[0-5]\d$/.test(value), "时间请使用 HH:mm（例如 18:00）。");
 
 // looseObject：旧清单里可能已经有别的字段（例如候选人自己加的），读写时原样保留。
 const storedTask = z.looseObject({
@@ -19,6 +23,13 @@ const storedTask = z.looseObject({
   priority: prioritySchema.optional(),
   effort: effortSchema.optional(),
   dueDate: dueDateSchema.optional(),
+  dueTime: timeSchema.optional(),
+  startDate: dueDateSchema.optional(),
+  startTime: timeSchema.optional(),
+  remind: z.enum(["auto", "off"]).optional(),
+  remindMinutesBefore: z.number().int().min(0).max(1440).optional(),
+  quietDuring: z.boolean().optional(),
+  lastReminderKey: z.string().optional(),
   parentId: z.string().optional(),
 });
 const taskList = z.array(storedTask);
@@ -28,6 +39,12 @@ export interface TaskInput {
   priority?: Priority;
   effort?: Effort;
   dueDate?: string;
+  dueTime?: string;
+  startDate?: string;
+  startTime?: string;
+  remind?: "auto" | "off";
+  remindMinutesBefore?: number;
+  quietDuring?: boolean;
   parentId?: string;
 }
 
@@ -38,10 +55,56 @@ export interface TaskChanges {
   priority?: Priority | null;
   effort?: Effort | null;
   dueDate?: string | null;
+  dueTime?: string | null;
+  startDate?: string | null;
+  startTime?: string | null;
+  remind?: "auto" | "off" | null;
+  remindMinutesBefore?: number | null;
+  quietDuring?: boolean | null;
+  lastReminderKey?: string | null;
   parentId?: string | null;
 }
 
-const changedFields = ["title", "done", "priority", "effort", "dueDate", "parentId"] as const;
+const changedFields = [
+  "title",
+  "done",
+  "priority",
+  "effort",
+  "dueDate",
+  "dueTime",
+  "startDate",
+  "startTime",
+  "remind",
+  "remindMinutesBefore",
+  "quietDuring",
+  "lastReminderKey",
+  "parentId",
+] as const;
+
+/** 时间相关的四个字段，校验关系时一起看。 */
+export interface TaskWindowFields {
+  dueDate?: string | null;
+  dueTime?: string | null;
+  startDate?: string | null;
+  startTime?: string | null;
+}
+
+/**
+ * 校验日期/时间之间的关系。返回中文错误说明，没问题就返回 undefined。
+ * 合并后的字段一起校验：PATCH 只改一项时，也要和已有值拼起来看。
+ */
+export function validateWindow(fields: TaskWindowFields): string | undefined {
+  const { dueDate, dueTime, startDate, startTime } = fields;
+  if (dueTime && !dueDate) return "给截止时间的同时要给出截止日期。";
+  if (startTime && !startDate) return "给开始时间的同时要给出开始日期。";
+  if (startDate && !dueDate) return "起-止事件需要同时给出结束时间（也就是截止日期）。";
+  if (startDate) {
+    const start = `${startDate} ${startTime ?? "00:00"}`;
+    const end = `${dueDate} ${dueTime ?? "23:59"}`;
+    if (start > end) return "开始时间不能晚于结束时间。";
+  }
+  return undefined;
+}
 
 export interface TaskStore {
   list(): Task[];
@@ -132,6 +195,14 @@ export function createJsonTaskStore(filename: string): TaskStore {
         if (input.priority) task.priority = input.priority;
         if (input.effort) task.effort = input.effort;
         if (input.dueDate) task.dueDate = input.dueDate;
+        if (input.dueTime) task.dueTime = input.dueTime;
+        if (input.startDate) task.startDate = input.startDate;
+        if (input.startTime) task.startTime = input.startTime;
+        if (input.remind) task.remind = input.remind;
+        if (input.remindMinutesBefore !== undefined) {
+          task.remindMinutesBefore = input.remindMinutesBefore;
+        }
+        if (input.quietDuring !== undefined) task.quietDuring = input.quietDuring;
         if (input.parentId) task.parentId = input.parentId;
         draft.push(task);
         return task;

@@ -1,15 +1,18 @@
 import { resolve } from "node:path";
 import express, { type ErrorRequestHandler } from "express";
 import { chatRequestSchema, type ChatMessage } from "../shared/chat.ts";
+import type { ReminderInbox } from "./reminder-inbox.ts";
 import { TaskStoreError, type TaskStore } from "./task-store.ts";
 import { taskRouter } from "./tasks.ts";
 
 interface AppDependencies {
   reply(messages: ChatMessage[]): Promise<string>;
   tasks: TaskStore;
+  /** 主动提醒的收件箱；不传就没有提醒接口。 */
+  reminders?: ReminderInbox;
 }
 
-export function createApp({ reply, tasks }: AppDependencies) {
+export function createApp({ reply, tasks, reminders }: AppDependencies) {
   const app = express();
   app.use(express.json({ limit: "1mb" }));
 
@@ -21,6 +24,15 @@ export function createApp({ reply, tasks }: AppDependencies) {
     }
     const answer = await reply(input.data.messages);
     res.json({ reply: answer, tasks: tasks.list() });
+  });
+
+  // 前端轮询这里拿主动提醒：?after=<上次拿到的 seq>。
+  app.get("/api/reminders", (req, res) => {
+    if (!reminders) return res.json({ reminders: [], cursor: 0 });
+    const raw = Number(req.query.after ?? 0);
+    const after = Number.isFinite(raw) && raw > 0 ? Math.floor(raw) : 0;
+    const list = reminders.since(after);
+    res.json({ reminders: list, cursor: list.at(-1)?.seq ?? after });
   });
 
   app.use("/api/tasks", taskRouter(tasks));

@@ -11,6 +11,7 @@ import type { SynonymStore } from "./synonym-store.ts";
 import { setLearnedSynonyms } from "./synonyms.ts";
 import { describeTaskRef, normalizeTitle, resolveTaskRef, type TaskRef } from "./task-ref.ts";
 import type { TaskChanges, TaskInput, TaskStore } from "./task-store.ts";
+import { validateWindow } from "./task-store.ts";
 
 /**
  * 智能体能调用的工具：定义（发给模型）+ 执行（改动清单）。
@@ -58,6 +59,35 @@ export const toolDefinitions: ToolDefinition[] = [
             type: "string",
             description: "截止日期，YYYY-MM-DD。用户没提到日期就不要传；传 none 表示没有截止日期。",
           },
+          due_time: {
+            type: "string",
+            description:
+              "截止时间点 HH:mm（24 小时制）。用户说了具体几点（如「今天 18:00 前交」）才传。",
+          },
+          start_date: {
+            type: "string",
+            description:
+              "起-止事件的开始日期 YYYY-MM-DD。只有「开会 14:00-15:30」这类有开始也有结束的事件才用，且必须同时给 due_date 作为结束。",
+          },
+          start_time: {
+            type: "string",
+            description: "起-止事件的开始时间 HH:mm，需与 start_date 一起使用。",
+          },
+          remind: {
+            type: "string",
+            enum: ["auto", "off"],
+            description: "off 表示用户明确说过不用提醒；默认 auto。",
+          },
+          remind_minutes_before: {
+            type: "number",
+            minimum: 0,
+            maximum: 1440,
+            description: "提前多少分钟提醒，0 = 到点提醒；用户明确要求提前量时才传。",
+          },
+          quiet_during: {
+            type: "boolean",
+            description: "事件进行中不能打扰（如考试、面试）时传 true：改成结束后再提醒一句。",
+          },
           priority: {
             type: "string",
             enum: ["high", "medium", "low", "none"],
@@ -91,6 +121,22 @@ export const toolDefinitions: ToolDefinition[] = [
           due_date: {
             type: "string",
             description: "新的截止日期 YYYY-MM-DD；传 none 清除截止日期。",
+          },
+          due_time: { type: "string", description: "新的截止时间 HH:mm；传 none 清除截止时间。" },
+          start_date: { type: "string", description: "新的开始日期 YYYY-MM-DD；传 none 清除。" },
+          start_time: { type: "string", description: "新的开始时间 HH:mm；传 none 清除。" },
+          remind: {
+            type: "string",
+            enum: ["auto", "off", "none"],
+            description: "off = 不用提醒；none = 清除设置回到默认。",
+          },
+          remind_minutes_before: {
+            type: ["number", "string"],
+            description: "提前多少分钟提醒（0 = 到点）；传 none 清除。",
+          },
+          quiet_during: {
+            type: ["boolean", "string"],
+            description: "事件进行中不打扰；传 none 清除。",
           },
           priority: { type: "string", enum: ["high", "medium", "low", "none"] },
           effort: { type: "string", enum: ["small", "medium", "large", "none"] },
@@ -190,9 +236,18 @@ const priorityArg = z.enum(["high", "medium", "low", clearWord]);
 const effortArg = z.enum(["small", "medium", "large", clearWord]);
 const refListArg = z.array(z.string().min(1)).min(1).max(maxBatch);
 
+const remindArg = z.union([z.enum(["auto", "off", clearWord])]);
+const minutesArg = z.union([z.number().int().min(0).max(1440), z.literal(clearWord)]);
+
 const addTaskArgs = z.object({
   title: z.string(),
   due_date: z.string().optional(),
+  due_time: z.string().optional(),
+  start_date: z.string().optional(),
+  start_time: z.string().optional(),
+  remind: remindArg.optional(),
+  remind_minutes_before: minutesArg.optional(),
+  quiet_during: z.union([z.boolean(), z.literal(clearWord)]).optional(),
   priority: priorityArg.optional(),
   effort: effortArg.optional(),
   parent: z.string().optional(),
@@ -202,6 +257,12 @@ const updateTaskArgs = z.object({
   task: z.string().min(1),
   title: z.string().optional(),
   due_date: z.string().optional(),
+  due_time: z.string().optional(),
+  start_date: z.string().optional(),
+  start_time: z.string().optional(),
+  remind: remindArg.optional(),
+  remind_minutes_before: minutesArg.optional(),
+  quiet_during: z.union([z.boolean(), z.literal(clearWord)]).optional(),
   priority: priorityArg.optional(),
   effort: effortArg.optional(),
   parent: z.string().optional(),
@@ -312,6 +373,26 @@ export function createToolRunner(
       if ("error" in date) return fail(date.error);
       dueDate = date.date ?? undefined;
     }
+    let dueTime: string | undefined;
+    if (parsed.data.due_time !== undefined) {
+      const time = parseTimeArg(parsed.data.due_time);
+      if ("error" in time) return fail(time.error);
+      dueTime = time.time ?? undefined;
+    }
+    let startDate: string | undefined;
+    if (parsed.data.start_date !== undefined) {
+      const date = parseDateArg(parsed.data.start_date);
+      if ("error" in date) return fail(date.error);
+      startDate = date.date ?? undefined;
+    }
+    let startTime: string | undefined;
+    if (parsed.data.start_time !== undefined) {
+      const time = parseTimeArg(parsed.data.start_time);
+      if ("error" in time) return fail(time.error);
+      startTime = time.time ?? undefined;
+    }
+    const windowError = validateWindow({ dueDate, dueTime, startDate, startTime });
+    if (windowError) return fail(windowError);
 
     const priority =
       parsed.data.priority === undefined || parsed.data.priority === clearWord
@@ -338,6 +419,15 @@ export function createToolRunner(
 
     const input: TaskInput = { title: title.title };
     if (dueDate !== undefined) input.dueDate = dueDate;
+    if (dueTime !== undefined) input.dueTime = dueTime;
+    if (startDate !== undefined) input.startDate = startDate;
+    if (startTime !== undefined) input.startTime = startTime;
+    if (parsed.data.remind === "auto" || parsed.data.remind === "off")
+      input.remind = parsed.data.remind;
+    if (typeof parsed.data.remind_minutes_before === "number") {
+      input.remindMinutesBefore = parsed.data.remind_minutes_before;
+    }
+    if (typeof parsed.data.quiet_during === "boolean") input.quietDuring = parsed.data.quiet_during;
     if (priority !== undefined) input.priority = priority;
     if (effort !== undefined) input.effort = effort;
     if (parentId !== undefined) input.parentId = parentId;
@@ -376,8 +466,40 @@ export function createToolRunner(
       changes.dueDate = date.date;
       pending += 1;
     }
+    if (parsed.data.due_time !== undefined) {
+      const time = parseTimeArg(parsed.data.due_time);
+      if ("error" in time) return fail(time.error);
+      changes.dueTime = time.time;
+      pending += 1;
+    }
+    if (parsed.data.start_date !== undefined) {
+      const date = parseDateArg(parsed.data.start_date);
+      if ("error" in date) return fail(date.error);
+      changes.startDate = date.date;
+      pending += 1;
+    }
+    if (parsed.data.start_time !== undefined) {
+      const time = parseTimeArg(parsed.data.start_time);
+      if ("error" in time) return fail(time.error);
+      changes.startTime = time.time;
+      pending += 1;
+    }
     if (parsed.data.priority !== undefined) {
       changes.priority = parsed.data.priority === clearWord ? null : parsed.data.priority;
+      pending += 1;
+    }
+    if (parsed.data.remind !== undefined) {
+      changes.remind = parsed.data.remind === clearWord ? null : parsed.data.remind;
+      pending += 1;
+    }
+    if (parsed.data.remind_minutes_before !== undefined) {
+      changes.remindMinutesBefore =
+        parsed.data.remind_minutes_before === clearWord ? null : parsed.data.remind_minutes_before;
+      pending += 1;
+    }
+    if (parsed.data.quiet_during !== undefined) {
+      changes.quietDuring =
+        parsed.data.quiet_during === clearWord ? null : parsed.data.quiet_during;
       pending += 1;
     }
     if (parsed.data.effort !== undefined) {
@@ -411,7 +533,29 @@ export function createToolRunner(
     }
 
     if (pending === 0)
-      return fail("没有要修改的字段：请给出 title、due_date、priority、effort 或 parent。");
+      return fail(
+        "没有要修改的字段：请给出 title、due_date、due_time、start_date、start_time、priority、effort 或 parent。",
+      );
+
+    // 只改一项时也要和任务已有的日期/时间拼起来校验，避免出现「有时间没日期」这种半截状态。
+    const windowError = validateWindow({
+      dueDate: changes.dueDate === undefined ? target.task.dueDate : changes.dueDate,
+      dueTime: changes.dueTime === undefined ? target.task.dueTime : changes.dueTime,
+      startDate: changes.startDate === undefined ? target.task.startDate : changes.startDate,
+      startTime: changes.startTime === undefined ? target.task.startTime : changes.startTime,
+    });
+    if (windowError) return fail(windowError);
+
+    // 时间或提醒设置变了，之前发过的提醒就不算数了，按新设置重新提醒。
+    const reminderChanged =
+      changes.dueDate !== undefined ||
+      changes.dueTime !== undefined ||
+      changes.startDate !== undefined ||
+      changes.startTime !== undefined ||
+      changes.remind !== undefined ||
+      changes.remindMinutesBefore !== undefined ||
+      changes.quietDuring !== undefined;
+    if (reminderChanged) changes.lastReminderKey = null;
 
     const updated = store.update(target.task.id, changes);
     if (!updated) return fail(`「${target.task.title}」在处理过程中被删除了，请重新查看清单。`);
@@ -750,6 +894,33 @@ function parseDateArg(raw: string): { date: string | null } | { error: string } 
   const year = parsed.getFullYear();
   if (year < 2000 || year > 2100) return { error: `日期「${raw}」超出 2000-2100 年范围。` };
   return { date };
+}
+
+/** 解析时间点：接受 18:00 / 18：00 / 18点 / 18点半 / 18，统一成 HH:mm。 */
+function parseTimeArg(raw: string): { time: string | null } | { error: string } {
+  const value = raw.trim().normalize("NFKC");
+  if (value.length === 0 || value.toLowerCase() === clearWord) return { time: null };
+
+  const colon = /^(\d{1,2})[:：](\d{1,2})$/.exec(value);
+  const chinese = /^(\d{1,2})点(半|\d{1,2}分?)?$/.exec(value);
+  const hourOnly = /^(\d{1,2})$/.exec(value);
+
+  let hour: number | undefined;
+  let minute = 0;
+  if (colon) {
+    hour = Number(colon[1]);
+    minute = Number(colon[2]);
+  } else if (chinese) {
+    hour = Number(chinese[1]);
+    minute = chinese[2] === "半" ? 30 : chinese[2] ? Number.parseInt(chinese[2], 10) : 0;
+  } else if (hourOnly) {
+    hour = Number(hourOnly[1]);
+  }
+
+  if (hour === undefined || hour > 23 || minute > 59) {
+    return { error: `无法识别时间「${raw}」，请用 HH:mm（例如 18:00）。` };
+  }
+  return { time: `${String(hour).padStart(2, "0")}:${String(minute).padStart(2, "0")}` };
 }
 
 function parseArguments(

@@ -20,8 +20,22 @@ export interface Task {
   priority?: Priority;
   /** 工作量（小 / 中 / 大）。 */
   effort?: Effort;
-  /** 截止日期，服务器本地时区的 YYYY-MM-DD。 */
+  /** 截止日期，服务器本地时区的 YYYY-MM-DD。起-止事件里它就是「结束」那一天。 */
   dueDate?: string;
+  /** 截止时间 HH:mm，可选；有它才谈得上「几点提醒」。 */
+  dueTime?: string;
+  /** 起-止事件的开始日期，可选；没有它就是一个单点截止的任务。 */
+  startDate?: string;
+  /** 起-止事件的开始时间 HH:mm，可选，必须和 startDate 一起出现。 */
+  startTime?: string;
+  /** 提醒开关：off 表示用户明确说过不用提醒；默认按策略自动提醒。 */
+  remind?: "auto" | "off";
+  /** 提前多少分钟提醒；0 = 到点提醒。没设置时按默认策略。 */
+  remindMinutesBefore?: number;
+  /** 事件进行中不要打扰（如考试）：改成结束后再发一句。 */
+  quietDuring?: boolean;
+  /** 调度器最后发出的提醒标识，用来保证同一条提醒只发一次（跨重启生效）。 */
+  lastReminderKey?: string;
   /** 父任务 id；有值时这是一条子任务。 */
   parentId?: string;
 }
@@ -84,16 +98,75 @@ export function formatDueLabel(dueDate: string, today: string): string {
   return delta <= 7 ? `${weekdayName(dueDate)}（${monthDay}）到期` : `${monthDay}到期`;
 }
 
+/** 日期的一天，用「今天 / 明天 / 昨天 / 3 月 5 日」这种相对说法。 */
+export function formatDayLabel(date: string, today: string): string {
+  const delta = daysBetween(today, date);
+  if (delta === 0) return "今天";
+  if (delta === 1) return "明天";
+  if (delta === -1) return "昨天";
+  const parsed = parseLocalDate(date);
+  return parsed ? `${parsed.getMonth() + 1} 月 ${parsed.getDate()} 日` : date;
+}
+
+/**
+ * 任务的时间描述：
+ * - 起-止事件：「今天 09:00–11:00」
+ * - 只有时间点：「今天 18:00 到期」
+ * - 只有日期：走 formatDueLabel
+ */
+export function formatTaskWhen(task: Task, today: string): string | undefined {
+  if (task.startDate) {
+    const start = `${formatDayLabel(task.startDate, today)}${task.startTime ? ` ${task.startTime}` : ""}`;
+    if (!task.dueDate) return `${start} 开始`;
+    const end = `${formatDayLabel(task.dueDate, today)}${task.dueTime ? ` ${task.dueTime}` : ""}`;
+    const sameDay = task.startDate === task.dueDate;
+    if (sameDay && task.startTime && task.dueTime) return `${start}–${task.dueTime}`;
+    return `${start} – ${end}`;
+  }
+  if (!task.dueDate) return undefined;
+  if (task.dueTime) {
+    const base = formatDayLabel(task.dueDate, today);
+    const overdue = task.dueDate < today ? "（已过）" : "";
+    return `${base} ${task.dueTime} 到期${overdue}`;
+  }
+  return formatDueLabel(task.dueDate, today);
+}
+
+/** 任务在时间轴上的两个端点（本地时间），用来算提醒时机。 */
+export function taskWindow(task: Task): { start?: string; end?: string } {
+  const start = task.startDate ? `${task.startDate} ${task.startTime ?? "00:00"}` : undefined;
+  const end = task.dueDate ? `${task.dueDate} ${task.dueTime ?? "23:59"}` : undefined;
+  return { start, end };
+}
+
+/** 把「日期 + 时间」解析成本地时区的 Date；格式不对返回 undefined。 */
+export function parseTaskMoment(date: string, time = "00:00"): Date | undefined {
+  const day = parseLocalDate(date);
+  const match = /^(\d{2}):(\d{2})$/.exec(time);
+  if (!day || !match) return undefined;
+  const moment = new Date(day);
+  moment.setHours(Number(match[1]), Number(match[2]), 0, 0);
+  return moment;
+}
+
+/** 把 Date 格式化成「YYYY-MM-DD HH:mm」，用于提醒标识与展示。 */
+export function formatMoment(moment: Date): string {
+  const hour = String(moment.getHours()).padStart(2, "0");
+  const minute = String(moment.getMinutes()).padStart(2, "0");
+  return `${localDateString(moment)} ${hour}:${minute}`;
+}
+
 export function isOverdue(task: Task, today: string): boolean {
   return !task.done && task.dueDate !== undefined && task.dueDate < today;
 }
 
-/** 任务标题之外的补充信息，例如「高优先级 · 工作量中 · 今天到期」。 */
+/** 任务标题之外的补充信息，例如「高优先级 · 工作量中 · 今天 18:00 到期」。 */
 export function taskMeta(task: Task, today: string): string[] {
   const meta: string[] = [];
   if (task.priority) meta.push(priorityLabels[task.priority]);
   if (task.effort) meta.push(`工作量${effortLabels[task.effort]}`);
-  if (task.dueDate) meta.push(formatDueLabel(task.dueDate, today));
+  const when = formatTaskWhen(task, today);
+  if (when) meta.push(when);
   return meta;
 }
 
@@ -123,8 +196,8 @@ function comparePending(a: { task: Task; index: number }, b: { task: Task; index
   const rankA = a.task.priority ? priorityRank[a.task.priority] : 3;
   const rankB = b.task.priority ? priorityRank[b.task.priority] : 3;
   if (rankA !== rankB) return rankA - rankB;
-  const dueA = a.task.dueDate ?? "9999-99-99";
-  const dueB = b.task.dueDate ?? "9999-99-99";
+  const dueA = `${a.task.dueDate ?? "9999-99-99"} ${a.task.dueTime ?? "99:99"}`;
+  const dueB = `${b.task.dueDate ?? "9999-99-99"} ${b.task.dueTime ?? "99:99"}`;
   if (dueA !== dueB) return dueA < dueB ? -1 : 1;
   return a.index - b.index;
 }

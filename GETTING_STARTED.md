@@ -21,24 +21,27 @@ npm run dev
 
 ## 代码入口
 
-| 文件                                               | 用途                                                              |
-| -------------------------------------------------- | ----------------------------------------------------------------- |
-| [src/App.tsx](src/App.tsx)                         | 聊天界面，发送当前页面的对话历史并显示回复                        |
-| [src/TaskPanel.tsx](src/TaskPanel.tsx)             | 右侧清单面板：按待处理优先排序，可直接勾选完成                    |
-| [shared/task.ts](shared/task.ts)                   | 任务模型与展示规则，服务端和前端共用排序、日期与清单格式          |
-| [server/index.ts](server/index.ts)                 | 接入智能体与任务存储，启动服务                                    |
-| [server/agent.ts](server/agent.ts)                 | 智能体主循环：注入清单快照、执行工具调用、组装回复                |
-| [server/prompt.ts](server/prompt.ts)               | 系统提示词：今天的日期、当前清单、工具说明与工作原则              |
-| [server/agent-tools.ts](server/agent-tools.ts)     | 六个工具的 JSON Schema 与执行器（增删改查、学近义词、校验、级联） |
-| [server/task-ref.ts](server/task-ref.ts)           | 指代解析：id、编号、归一标题、相似度；歧义则反问                  |
-| [server/synonyms.ts](server/synonyms.ts)           | 同义说法归一：内置表 + 学到的近义词，口头语与语序容错             |
-| [server/synonym-store.ts](server/synonym-store.ts) | 学到的近义词落盘（data/synonyms.json），写入前做冲突检查          |
-| [server/embeddings.ts](server/embeddings.ts)       | 可选的语义匹配层：默认关闭，embedding 只作候选打分                |
-| [server/model.ts](server/model.ts)                 | 服务端 DeepSeek 客户端与模型配置（懒加载）                        |
-| [server/tasks.ts](server/tasks.ts)                 | 任务 API 的输入校验和 HTTP 响应                                   |
-| [server/app.ts](server/app.ts)                     | 接收对话历史，调用智能体并挂载任务 API                            |
-| [server/task-store.ts](server/task-store.ts)       | 读写本地 JSON 任务清单（含原子批量修改与子任务级联）              |
-| [server/openapi.yaml](server/openapi.yaml)         | 任务请求和响应的完整定义                                          |
+| 文件                                                 | 用途                                                              |
+| ---------------------------------------------------- | ----------------------------------------------------------------- |
+| [src/App.tsx](src/App.tsx)                           | 聊天界面，发送当前页面的对话历史并显示回复                        |
+| [src/TaskPanel.tsx](src/TaskPanel.tsx)               | 右侧清单面板：按待处理优先排序，可直接勾选完成                    |
+| [shared/task.ts](shared/task.ts)                     | 任务模型与展示规则，服务端和前端共用排序、日期与清单格式          |
+| [server/index.ts](server/index.ts)                   | 接入智能体与任务存储，启动服务                                    |
+| [server/agent.ts](server/agent.ts)                   | 智能体主循环：注入清单快照、执行工具调用、组装回复                |
+| [server/prompt.ts](server/prompt.ts)                 | 系统提示词：今天的日期、当前清单、工具说明与工作原则              |
+| [server/agent-tools.ts](server/agent-tools.ts)       | 六个工具的 JSON Schema 与执行器（增删改查、学近义词、校验、级联） |
+| [server/task-ref.ts](server/task-ref.ts)             | 指代解析：id、编号、归一标题、相似度；歧义则反问                  |
+| [server/synonyms.ts](server/synonyms.ts)             | 同义说法归一：内置表 + 学到的近义词，口头语与语序容错             |
+| [server/synonym-store.ts](server/synonym-store.ts)   | 学到的近义词落盘（data/synonyms.json），写入前做冲突检查          |
+| [server/embeddings.ts](server/embeddings.ts)         | 可选的语义匹配层：默认关闭，embedding 只作候选打分                |
+| [server/reminders.ts](server/reminders.ts)           | 提醒时机策略：到点、提前量、区间结束前、不打扰的事件结束后        |
+| [server/scheduler.ts](server/scheduler.ts)           | 后台计时进程：到点唤醒模型写一句话，投递到收件箱与扩展通道        |
+| [server/reminder-inbox.ts](server/reminder-inbox.ts) | 提醒收件箱：落盘 + 游标，前端轮询读，重启不丢                     |
+| [server/model.ts](server/model.ts)                   | 服务端 DeepSeek 客户端与模型配置（懒加载）                        |
+| [server/tasks.ts](server/tasks.ts)                   | 任务 API 的输入校验和 HTTP 响应                                   |
+| [server/app.ts](server/app.ts)                       | 接收对话历史，调用智能体并挂载任务 API                            |
+| [server/task-store.ts](server/task-store.ts)         | 读写本地 JSON 任务清单（含原子批量修改与子任务级联）              |
+| [server/openapi.yaml](server/openapi.yaml)           | 任务请求和响应的完整定义                                          |
 
 ## 手动验证接口
 
@@ -87,6 +90,16 @@ EMBEDDING_PROVIDER=local     # 需要先 npm i @huggingface/transformers，首�
 ```
 
 行为约定：embedding 只作候选打分，**不能推翻**词法已经给出的唯一命中或歧义判定；只有词法完全没找到时，它才能补出「命中」或「这多条里是哪一条」的候选。任何下载/网络/接口异常都只记日志并退回词法匹配，不影响聊天。
+
+## 主动提醒
+
+任务可以只带日期，也可以带具体时间点或起-止区间；带时间之后，后台进程会到点把智能体叫醒。
+
+- **时间粒度**：`dueDate`（YYYY-MM-DD）+ 可选 `dueTime`（HH:mm）；起-止事件再加 `startDate` / `startTime` 作为开始，`dueDate` / `dueTime` 作为结束。
+- **什么时候提醒**：用户明确说了时间 → 到点提醒（`remindMinutesBefore: 0`）；给了提前量 → 提前提醒；起-止事件默认结束前 10 分钟；事件进行中不能打扰（如考试）→ `quietDuring: true`，改成结束后 5 分钟发一句；只有日期 → 当天早上 9 点。
+- **不提醒**：用户说「不用提醒」→ `remind: "off"`；任务已完成也不提醒。
+- **怎么送到用户手里**：`server/scheduler.ts` 每 30 秒扫一遍，把「该提醒什么」交给模型写一句人话，写进收件箱（`data/reminders.json`）；网页每 15 秒轮询 `GET /api/reminders?after=<cursor>`，把它当成小明的消息插进对话。配了 `REMINDER_WEBHOOK_URL` 时，同一条提醒还会 POST 到那个地址（接硬件、邮件网关、群机器人）。
+- **不会重复打扰**：每条提醒有幂等键，存在任务的 `lastReminderKey` 里，重启也不会重复发；错过超过 6 小时的提醒不再补发，避免重启时把老任务一次性全播出来。
 
 ## 本地检查
 

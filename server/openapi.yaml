@@ -36,6 +36,9 @@ paths:
                 priority: { $ref: "#/components/schemas/Priority" }
                 effort: { $ref: "#/components/schemas/Effort" }
                 dueDate: { $ref: "#/components/schemas/DueDate" }
+                dueTime: { $ref: "#/components/schemas/DueTime" }
+                startDate: { $ref: "#/components/schemas/DueDate" }
+                startTime: { $ref: "#/components/schemas/DueTime" }
                 parentId:
                   type: string
                   description: 父任务 id；父任务必须已存在，子任务只支持一层
@@ -81,6 +84,21 @@ paths:
                   oneOf:
                     - { $ref: "#/components/schemas/DueDate" }
                     - { type: "null" }
+                dueTime:
+                  description: null 表示清空该字段
+                  oneOf:
+                    - { $ref: "#/components/schemas/DueTime" }
+                    - { type: "null" }
+                startDate:
+                  description: null 表示清空该字段
+                  oneOf:
+                    - { $ref: "#/components/schemas/DueDate" }
+                    - { type: "null" }
+                startTime:
+                  description: null 表示清空该字段
+                  oneOf:
+                    - { $ref: "#/components/schemas/DueTime" }
+                    - { type: "null" }
                 parentId:
                   description: null 表示取消子任务关系
                   oneOf:
@@ -101,6 +119,43 @@ paths:
         "204":
           description: 删除成功，响应体为空
         "404": { $ref: "#/components/responses/NotFound" }
+  /api/reminders:
+    get:
+      operationId: listReminders
+      summary: 按游标拉取主动提醒（前端轮询；?after=<上一次的 cursor>）
+      parameters:
+        - name: after
+          in: query
+          required: false
+          schema: { type: integer, minimum: 0 }
+          description: 上一次拿到的 cursor，默认 0
+      responses:
+        "200":
+          description: 到目前为的新提醒和新的游标
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [reminders, cursor]
+                properties:
+                  cursor: { type: integer }
+                  reminders:
+                    type: array
+                    items:
+                      type: object
+                      required: [seq, taskId, taskTitle, kind, at, createdAt, message]
+                      properties:
+                        seq: { type: integer }
+                        taskId: { type: string }
+                        taskTitle: { type: string }
+                        kind:
+                          type: string
+                          enum: [due, end-soon, after-end, day]
+                        at:
+                          type: string
+                          description: 计划提醒的时刻 YYYY-MM-DD HH:mm
+                        createdAt: { type: string, format: date-time }
+                        message: { type: string, description: 模型生成的一句提醒文案 }
 components:
   schemas:
     Title:
@@ -119,7 +174,11 @@ components:
     DueDate:
       type: string
       pattern: "^\\d{4}-\\d{2}-\\d{2}$"
-      description: 截止日期，服务器本地时区的 YYYY-MM-DD；必须是真实存在的日期
+      description: 日期，服务器本地时区的 YYYY-MM-DD；必须是真实存在的日期
+    DueTime:
+      type: string
+      pattern: "^([01]\\d|2[0-3]):[0-5]\\d$"
+      description: 时间点 HH:mm（24 小时制）；起-止事件里 dueTime 是结束时间
     Task:
       type: object
       required: [id, title, done]
@@ -130,6 +189,26 @@ components:
         priority: { $ref: "#/components/schemas/Priority" }
         effort: { $ref: "#/components/schemas/Effort" }
         dueDate: { $ref: "#/components/schemas/DueDate" }
+        dueTime: { $ref: "#/components/schemas/DueTime" }
+        startDate:
+          allOf: [{ $ref: "#/components/schemas/DueDate" }]
+          description: 起-止事件的开始日期；有它时必须同时有 dueDate 作为结束
+        startTime: { $ref: "#/components/schemas/DueTime" }
+        remind:
+          type: string
+          enum: [auto, off]
+          description: off 表示用户明确说过不用提醒
+        remindMinutesBefore:
+          type: integer
+          minimum: 0
+          maximum: 1440
+          description: 提前多少分钟提醒；0 = 到点提醒
+        quietDuring:
+          type: boolean
+          description: 事件进行中不打扰（如考试），改成结束后再提醒一句
+        lastReminderKey:
+          type: string
+          description: 调度器内部使用的幂等键，保证同一条提醒只发一次
         parentId:
           type: string
           description: 父任务 id；有值时这是一条子任务

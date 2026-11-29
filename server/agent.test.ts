@@ -324,6 +324,68 @@ test("截止日期：支持「今天到期」查询，非法日期不会写进�
   assert.match(answer, /☐ 交房租 · 昨天逾期/);
 });
 
+test("时间和起止区间能通过对话记下来，半截或倒置的时间会被拒绝", async (t) => {
+  const { agent, store, requests } = await setup(
+    t,
+    [
+      {
+        calls: [
+          {
+            name: "add_task",
+            args: {
+              title: "期末考试",
+              start_date: "2026-03-10",
+              start_time: "09:00",
+              due_date: "2026-03-10",
+              due_time: "11:00",
+            },
+          },
+        ],
+      },
+      {
+        calls: [
+          {
+            name: "add_task",
+            args: { title: "交周报", due_date: "2026-03-05", due_time: "18:00" },
+          },
+        ],
+      },
+      // 只给时间不给日期
+      { calls: [{ name: "add_task", args: { title: "半截时间", due_time: "18:00" } }] },
+      // 开始晚于结束
+      {
+        calls: [
+          {
+            name: "add_task",
+            args: {
+              title: "倒着的会",
+              start_date: "2026-03-10",
+              start_time: "15:00",
+              due_date: "2026-03-10",
+              due_time: "09:00",
+            },
+          },
+        ],
+      },
+      { content: "记好了。" },
+    ],
+    { now: fixedNow },
+  );
+
+  const answer = await agent.reply([{ role: "user", content: "记两个带时间的事" }]);
+
+  assert.deepEqual(titles(store.list()), ["期末考试", "交周报"]);
+  assert.deepEqual(
+    [store.list()[0].startTime, store.list()[0].dueTime, store.list()[1].dueTime],
+    ["09:00", "11:00", "18:00"],
+  );
+  // 起-止区间显示成时间段，单点显示成「今天 18:00 到期」
+  assert.match(answer, /3 月 10 日 09:00–11:00/);
+  assert.match(answer, /今天 18:00 到期/);
+  assert.match(toolMessages(requests.at(-1)), /给截止时间的同时要给出截止日期/);
+  assert.match(toolMessages(requests.at(-1)), /开始时间不能晚于结束时间/);
+});
+
 test("优先级和工作量按用户说法写入，清单里能看出谁更急", async (t) => {
   const { agent, store } = await setup(
     t,
@@ -477,6 +539,16 @@ test("开启语义层后能补上表外同义词，但不会推翻词法已有�
   const afterThird = store.list();
   assert.equal(afterThird[2].done, false, "两条都同义时必须反问");
   assert.match(toolMessages(requests.at(-1)), /对应多条任务/);
+});
+
+test("主动提醒：定时器叫醒智能体，只回一句话、不带清单", async (t) => {
+  const { agent, requests } = await setup(t, [{ content: "该交周报了，别拖到下班后。" }]);
+
+  const text = await agent.notify("任务「交周报」到点了（2026-03-05 18:00）。提醒用户处理。");
+
+  assert.equal(text, "该交周报了，别拖到下班后。");
+  assert.match(String(requests[0]?.messages[0]?.content), /定时器触发的主动提醒/);
+  assert.doesNotMatch(text, /📋/);
 });
 
 test("模型反复调用工具时会中止在轮数上限，并把清单还给用户", async (t) => {

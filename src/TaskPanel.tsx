@@ -1,10 +1,11 @@
 import {
   countTasks,
   effortLabels,
-  formatDueLabel,
+  formatTaskWhen,
   isOverdue,
   orderTaskLines,
   priorityLabels,
+  taskWindow,
   type Task,
 } from "../shared/task.ts";
 
@@ -36,11 +37,15 @@ export function TaskPanel({ tasks, today, busy, onToggle }: TaskPanelProps) {
           {lines.map((line) => {
             const task = line.task;
             const overdue = isOverdue(task, today);
+            const when = formatTaskWhen(task, today);
+            const window = taskWindow(task);
             return (
               <li
                 key={task.id}
                 className={`panel-row${task.done ? " done" : ""}${overdue ? " overdue" : ""}`}
                 style={{ paddingLeft: `${8 + line.depth * 18}px` }}
+                data-start={window.start}
+                data-end={window.end}
               >
                 <button
                   type="button"
@@ -54,7 +59,7 @@ export function TaskPanel({ tasks, today, busy, onToggle }: TaskPanelProps) {
                 </button>
                 <div className="panel-main">
                   <span className="panel-title">{task.title}</span>
-                  {(task.priority ?? task.effort ?? task.dueDate) && (
+                  {(task.priority ?? task.effort ?? when) && (
                     <span className="panel-meta">
                       {task.priority && (
                         <em className={`badge ${task.priority}`}>
@@ -62,11 +67,7 @@ export function TaskPanel({ tasks, today, busy, onToggle }: TaskPanelProps) {
                         </em>
                       )}
                       {task.effort && <em className="badge">工作量{effortLabels[task.effort]}</em>}
-                      {task.dueDate && (
-                        <em className={`badge ${overdue ? "overdue" : "due"}`}>
-                          {formatDueLabel(task.dueDate, today)}
-                        </em>
-                      )}
+                      {when && <em className={`badge ${overdue ? "overdue" : "due"}`}>{when}</em>}
                     </span>
                   )}
                 </div>

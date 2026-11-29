@@ -50,3 +50,24 @@ export async function setTaskDone(task: Task, done: boolean): Promise<Task> {
   if (!response.ok || !isRecord(body)) throw new Error(messageOf(body));
   return body as unknown as Task;
 }
+
+export interface ReminderMessage {
+  seq: number;
+  taskTitle: string;
+  kind: "due" | "end-soon" | "after-end" | "day";
+  at: string;
+  message: string;
+}
+
+/** 主动提醒是服务端推过来的，前端用游标轮询收件箱。 */
+export async function fetchReminders(
+  after: number,
+): Promise<{ reminders: ReminderMessage[]; cursor: number }> {
+  const response = await fetch(`/api/reminders?after=${after}`);
+  const body: unknown = await response.json();
+  if (!response.ok || !isRecord(body)) throw new Error(messageOf(body));
+  return {
+    reminders: Array.isArray(body.reminders) ? (body.reminders as ReminderMessage[]) : [],
+    cursor: typeof body.cursor === "number" ? body.cursor : after,
+  };
+}

@@ -1,9 +1,12 @@
 import { useEffect, useRef, useState, type KeyboardEvent } from "react";
 import { localDateString, type Task } from "../shared/task.ts";
 import type { ChatMessage } from "../shared/chat.ts";
-import { fetchTasks, requestReply, setTaskDone } from "./chat-client.ts";
+import { fetchReminders, fetchTasks, requestReply, setTaskDone } from "./chat-client.ts";
 import { ChatHistory } from "./ChatHistory.tsx";
 import { TaskPanel } from "./TaskPanel.tsx";
+
+/** 主动提醒的轮询间隔。 */
+const reminderPollMs = 15_000;
 
 function isSendShortcut(event: KeyboardEvent<HTMLTextAreaElement>) {
   // 中文输入法会用 Enter 确认选词，部分浏览器此时只报告键码 229。
@@ -19,6 +22,7 @@ export default function App() {
   const [tasks, setTasks] = useState<Task[]>([]);
   const [saving, setSaving] = useState(false);
   const input = useRef<HTMLTextAreaElement>(null);
+  const reminderCursor = useRef(0);
   const today = localDateString(new Date());
 
   // 刷新页面后聊天记录会丢，但任务在服务端，进来先把清单拉一遍。
@@ -33,6 +37,34 @@ export default function App() {
       });
     return () => {
       active = false;
+    };
+  }, []);
+
+  // 主动提醒由后台调度器生成，这里轮询收件箱，到了就当成小明的消息插进对话。
+  useEffect(() => {
+    let active = true;
+    const poll = async () => {
+      try {
+        const result = await fetchReminders(reminderCursor.current);
+        if (!active) return;
+        reminderCursor.current = result.cursor;
+        if (result.reminders.length === 0) return;
+        setMessages((current) => [
+          ...current,
+          ...result.reminders.map((reminder) => ({
+            role: "assistant" as const,
+            content: `⏰ ${reminder.message}`,
+          })),
+        ]);
+      } catch {
+        // 轮询失败就等下一次，不打扰用户。
+      }
+    };
+    void poll();
+    const timer = window.setInterval(() => void poll(), reminderPollMs);
+    return () => {
+      active = false;
+      window.clearInterval(timer);
     };
   }, []);
 

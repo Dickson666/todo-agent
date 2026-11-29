@@ -35,6 +35,8 @@ export interface AgentOptions {
 
 export interface Agent {
   reply(messages: ChatMessage[]): Promise<string>;
+  /** 定时器触发的主动提醒：把「该提醒什么」变成一句给用户看的话。 */
+  notify(instruction: string): Promise<string>;
 }
 
 export function createAgent({
@@ -63,6 +65,22 @@ export function createAgent({
         return describeFailure(error);
       }
     },
+
+    /**
+     * 主动提醒：定时器叫醒智能体，让它根据「该提醒什么」写一句给用户看的话。
+     * 抛错时由调度器兜底，不会影响其它任务。
+     */
+    async notify(instruction) {
+      return await converse(
+        [{ role: "user", content: instruction }],
+        runChat,
+        tasks,
+        localDateString(now()),
+        semanticScorer,
+        synonyms,
+        { proactive: true },
+      );
+    },
   };
 }
 
@@ -73,9 +91,10 @@ async function converse(
   today: string,
   scorer: SemanticScorer | undefined,
   synonyms: SynonymStore | undefined,
+  options: { proactive?: boolean } = {},
 ): Promise<string> {
   const conversation: ModelMessage[] = [
-    { role: "system", content: buildSystemPrompt(tasks.list(), today) },
+    { role: "system", content: buildSystemPrompt(tasks.list(), today, options) },
     ...toModelMessages(messages),
   ];
   const runner = createToolRunner(tasks, today, {
@@ -85,12 +104,14 @@ async function converse(
   });
   let changed = false;
   let listed = false;
+  // 主动提醒是一次性的一句话，不要往里面塞清单。
+  const showBoard = () => !options.proactive && (changed || listed);
 
   for (let round = 0; round < maxToolRounds; round += 1) {
     const turn = await runChat({ messages: conversation, tools: toolDefinitions });
 
     if (turn.toolCalls.length === 0) {
-      return withBoard(turn.content.trim(), changed || listed, tasks, today);
+      return withBoard(turn.content.trim(), showBoard(), tasks, today);
     }
 
     conversation.push({
@@ -116,7 +137,7 @@ async function converse(
   }
 
   // 轮数用完还没给出文字：直接把清单给用户，避免什么都不回。
-  return withBoard("", changed || listed, tasks, today);
+  return withBoard("", showBoard(), tasks, today);
 }
 
 /** 用户能看到的消息最多这么多条、每条最多这么长，避免把整段历史塞进模型。 */
