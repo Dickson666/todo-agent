@@ -6,7 +6,7 @@ import {
   taskMeta,
   type Task,
 } from "../shared/task.ts";
-import { describeTaskRef, normalizeTitle, resolveTaskRef } from "./task-ref.ts";
+import { describeTaskRef, normalizeTitle, resolveTaskRef, type MatchVia } from "./task-ref.ts";
 import type { TaskChanges, TaskInput, TaskStore } from "./task-store.ts";
 
 /**
@@ -357,9 +357,18 @@ export function createToolRunner(store: TaskStore, today: string): ToolRunner {
     if (!updated) return fail(`「${target.task.title}」在处理过程中被删除了，请重新查看清单。`);
     // 只有真的改了标题才重新评估混淆风险，否则每次改截止日期都提醒一遍很烦。
     const warnings = changes.title === undefined ? [] : titleWarnings(list(), updated);
+    // 这次是靠相似度猜中的，而且没改标题，就把用户这个说法记成别名。
+    const learned =
+      target.via === "similar" && changes.title === undefined
+        ? rememberAlias(target.task.id, parsed.data.task)
+        : undefined;
     return ok(
       `已更新任务「${updated.title}」${warnings.length > 0 ? `（${warnings.join("；")}）` : ""}。`,
-      { task: describe(updated), ...(warnings.length > 0 ? { title_warnings: warnings } : {}) },
+      {
+        task: describe(updated),
+        ...(warnings.length > 0 ? { title_warnings: warnings } : {}),
+        ...(learned === undefined ? {} : { memorized: [learned] }),
+      },
     );
   }
 
@@ -373,10 +382,12 @@ export function createToolRunner(store: TaskStore, today: string): ToolRunner {
     const done = parsed.data.done ?? true;
     const targets: Task[] = [];
     const warnings: string[] = [];
+    const resolutions: { id: string; raw: string; via: MatchVia }[] = [];
     for (const ref of refs) {
       const resolved = resolveTaskRef(list(), ref);
       if (resolved.kind === "found") {
         if (!targets.some((task) => task.id === resolved.task.id)) targets.push(resolved.task);
+        resolutions.push({ id: resolved.task.id, raw: ref, via: resolved.via });
       } else {
         warnings.push(describeTaskRef(list(), resolved, ref));
       }
@@ -430,13 +441,59 @@ export function createToolRunner(store: TaskStore, today: string): ToolRunner {
     if (result.skipped.length > 0) parts.push(result.skipped.join("；"));
     if (warnings.length > 0) parts.push(warnings.join(" "));
 
+    const learned = learnAliases(resolutions, result.changed);
     const outcome = ok(parts.join(" "), {
       applied: result.changed.map(describe),
       skipped: result.skipped,
+      ...(learned.length > 0 ? { memorized: learned } : {}),
     });
     // 都已经是目标状态、又没有任何指代问题时，这次工具调用其实没有改动清单。
     if (result.changed.length === 0) outcome.changed = false;
     return outcome;
+  }
+
+  /**
+   * 靠相似度猜中之后，把用户这次的说法记成那条任务的别名。
+   * 这样「用户自己的叫法」会被记住，下次同样的说法直接命中，不必再猜。
+   */
+  function rememberAlias(taskId: string, raw: string): string | undefined {
+    const phrase = raw.trim().slice(0, 40);
+    if (phrase.length < 2) return undefined;
+    const wanted = normalizeTitle(phrase);
+    if (wanted.length < 2) return undefined;
+
+    const tasks = list();
+    const task = tasks.find((item) => item.id === taskId);
+    if (!task) return undefined;
+    if (wanted === normalizeTitle(task.title)) return undefined;
+    if ((task.aliases ?? []).some((alias) => normalizeTitle(alias) === wanted)) return undefined;
+
+    // 这个说法已经是别的任务的标题或别名时就不学，免得自己制造新的歧义。
+    const taken = tasks.some(
+      (item) =>
+        item.id !== taskId &&
+        (normalizeTitle(item.title) === wanted ||
+          (item.aliases ?? []).some((alias) => normalizeTitle(alias) === wanted)),
+    );
+    if (taken) return undefined;
+
+    store.update(taskId, { aliases: [...(task.aliases ?? []), phrase].slice(-5) });
+    return phrase;
+  }
+
+  /** 只学「靠相似度猜中、并且这次真的改动了那条任务」的说法。 */
+  function learnAliases(
+    resolutions: { id: string; raw: string; via: MatchVia }[],
+    changed: Task[],
+  ): string[] {
+    const changedIds = new Set(changed.map((task) => task.id));
+    const learned: string[] = [];
+    for (const entry of resolutions) {
+      if (entry.via !== "similar" || !changedIds.has(entry.id)) continue;
+      const phrase = rememberAlias(entry.id, entry.raw);
+      if (phrase) learned.push(phrase);
+    }
+    return learned;
   }
 
   function deleteTasks(args: Record<string, unknown>): ToolOutcome {

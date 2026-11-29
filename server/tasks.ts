@@ -20,6 +20,7 @@ const updateTaskSchema = z
     effort: effortSchema.nullable().optional(),
     dueDate: dueDateSchema.nullable().optional(),
     parentId: z.string().min(1).nullable().optional(),
+    aliases: z.array(z.string().trim().min(1).max(40)).max(5).nullable().optional(),
   })
   .refine((changes) => Object.keys(changes).length > 0);
 

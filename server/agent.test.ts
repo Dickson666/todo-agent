@@ -355,6 +355,33 @@ test("模型没调工具时只回文字；模型失败和缺密钥都给友好�
   assert.doesNotMatch(failed, /ECONNRESET/);
 });
 
+test("靠相似度猜中后会把用户说法记成别名，下次直接命中", async (t) => {
+  const { agent, store, requests } = await setup(
+    t,
+    [
+      { calls: [{ name: "add_task", args: { title: "牛奶盒退掉" } }] },
+      { content: "记好了。" },
+      { calls: [{ name: "set_task_done", args: { tasks: ["退掉牛奶盒"] } }] },
+      { content: "已标记完成。" },
+      { calls: [{ name: "update_task", args: { task: "退掉牛奶盒", due_date: "2026-03-09" } }] },
+      { content: "截止日期改成 3 月 9 日了。" },
+    ],
+    { now: fixedNow },
+  );
+
+  await agent.reply([{ role: "user", content: "记一条牛奶盒退掉" }]);
+  await agent.reply([{ role: "user", content: "退掉牛奶盒了" }]);
+  // 第一次是靠相似度猜中的，顺手把这个说法记下来。
+  assert.deepEqual(store.list()[0].aliases, ["退掉牛奶盒"]);
+  assert.match(toolMessages(requests.at(-1)), /memorized/);
+
+  await agent.reply([{ role: "user", content: "把退掉牛奶盒的截止日期改成 3 月 9 日" }]);
+  assert.equal(store.list()[0].dueDate, "2026-03-09");
+  // 第二次是直接按别名命中，不需要再猜一遍。
+  assert.doesNotMatch(toolMessages(requests.at(-1)), /没有完全匹配/);
+  assert.deepEqual(store.list()[0].aliases, ["退掉牛奶盒"]);
+});
+
 test("模型反复调用工具时会中止在轮数上限，并把清单还给用户", async (t) => {
   const steps: ScriptStep[] = Array.from({ length: maxToolRounds + 3 }, (_, index) => ({
     calls: [{ name: "add_task", args: { title: `任务${index + 1}` } }],

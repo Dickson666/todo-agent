@@ -21,22 +21,22 @@ npm run dev
 
 ## 代码入口
 
-| 文件                                           | 用途                                                       |
-| ---------------------------------------------- | ---------------------------------------------------------- |
-| [src/App.tsx](src/App.tsx)                     | 聊天界面，发送当前页面的对话历史并显示回复                 |
-| [src/TaskPanel.tsx](src/TaskPanel.tsx)         | 右侧清单面板：按待处理优先排序，可直接勾选完成             |
-| [shared/task.ts](shared/task.ts)               | 任务模型与展示规则，服务端和前端共用排序、日期与清单格式   |
-| [server/index.ts](server/index.ts)             | 接入智能体与任务存储，启动服务                             |
-| [server/agent.ts](server/agent.ts)             | 智能体主循环：注入清单快照、执行工具调用、组装回复         |
-| [server/prompt.ts](server/prompt.ts)           | 系统提示词：今天的日期、当前清单、工具说明与工作原则       |
-| [server/agent-tools.ts](server/agent-tools.ts) | 五个工具的 JSON Schema 与执行器（增删改查、校验、级联）    |
-| [server/task-ref.ts](server/task-ref.ts)       | 把「用户/模型说的那条任务」解析成具体任务，歧义则反问      |
-| [server/synonyms.ts](server/synonyms.ts)       | 任务名的同义说法与口头语归一，让「买马铃薯」对上「买土豆」 |
-| [server/model.ts](server/model.ts)             | 服务端 DeepSeek 客户端与模型配置（懒加载）                 |
-| [server/tasks.ts](server/tasks.ts)             | 任务 API 的输入校验和 HTTP 响应                            |
-| [server/app.ts](server/app.ts)                 | 接收对话历史，调用智能体并挂载任务 API                     |
-| [server/task-store.ts](server/task-store.ts)   | 读写本地 JSON 任务清单（含原子批量修改与子任务级联）       |
-| [server/openapi.yaml](server/openapi.yaml)     | 任务请求和响应的完整定义                                   |
+| 文件                                           | 用途                                                         |
+| ---------------------------------------------- | ------------------------------------------------------------ |
+| [src/App.tsx](src/App.tsx)                     | 聊天界面，发送当前页面的对话历史并显示回复                   |
+| [src/TaskPanel.tsx](src/TaskPanel.tsx)         | 右侧清单面板：按待处理优先排序，可直接勾选完成               |
+| [shared/task.ts](shared/task.ts)               | 任务模型与展示规则，服务端和前端共用排序、日期与清单格式     |
+| [server/index.ts](server/index.ts)             | 接入智能体与任务存储，启动服务                               |
+| [server/agent.ts](server/agent.ts)             | 智能体主循环：注入清单快照、执行工具调用、组装回复           |
+| [server/prompt.ts](server/prompt.ts)           | 系统提示词：今天的日期、当前清单、工具说明与工作原则         |
+| [server/agent-tools.ts](server/agent-tools.ts) | 五个工具的 JSON Schema 与执行器（增删改查、校验、级联）      |
+| [server/task-ref.ts](server/task-ref.ts)       | 指代解析：id、编号、学来的别名、归一标题、相似度；歧义则反问 |
+| [server/synonyms.ts](server/synonyms.ts)       | 任务名的同义说法与口头语归一，让「买马铃薯」对上「买土豆」   |
+| [server/model.ts](server/model.ts)             | 服务端 DeepSeek 客户端与模型配置（懒加载）                   |
+| [server/tasks.ts](server/tasks.ts)             | 任务 API 的输入校验和 HTTP 响应                              |
+| [server/app.ts](server/app.ts)                 | 接收对话历史，调用智能体并挂载任务 API                       |
+| [server/task-store.ts](server/task-store.ts)   | 读写本地 JSON 任务清单（含原子批量修改与子任务级联）         |
+| [server/openapi.yaml](server/openapi.yaml)     | 任务请求和响应的完整定义                                     |
 
 ## 手动验证接口
 

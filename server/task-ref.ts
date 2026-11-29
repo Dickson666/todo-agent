@@ -5,11 +5,14 @@ import { canonicalize } from "./synonyms.ts";
  * 把模型（或 API 调用方）给出的「任务指代」解析成一条具体任务。
  *
  * 用户不会按标题逐字说话：「牛奶盒退掉」可能被说成「退掉牛奶盒」，「买土豆」可能被说成
- * 「买马铃薯」。所以解析顺序是：全 id → 短 id → 展示编号 → 归一后精确匹配 → 相似度匹配。
- * 只有唯一且明显领先的候选才会直接命中；有多个相近候选就返回 ambiguous，让智能体反问用户。
+ * 「买马铃薯」。所以解析顺序是：全 id → 短 id → 展示编号 → 学来的别名 → 归一后精确匹配
+ * → 相似度匹配。只有唯一且明显领先的候选才会直接命中；有多个相近候选就返回 ambiguous，
+ * 让智能体反问用户。`via` 记录命中的依据，方便在「靠相似度猜中」时把说法学成别名。
  */
+export type MatchVia = "id" | "short-id" | "ordinal" | "alias" | "title" | "similar";
+
 export type TaskRef =
-  | { kind: "found"; task: Task }
+  | { kind: "found"; task: Task; via: MatchVia }
   | { kind: "ambiguous"; candidates: Task[] }
   | { kind: "missing"; suggestions: Task[] };
 
@@ -76,15 +79,20 @@ function scoreTitle(title: string, wanted: string): number {
   return Math.max(dice, contains);
 }
 
-const found = (task: Task): TaskRef => ({ kind: "found", task });
+const found = (task: Task, via: MatchVia): TaskRef => ({ kind: "found", task, via });
 const missing = (suggestions: Task[] = []): TaskRef => ({ kind: "missing", suggestions });
+
+/** 任务上是否记过这个说法（学来的别名）。 */
+function aliasMatches(task: Task, wanted: string): boolean {
+  return (task.aliases ?? []).some((alias) => normalizeTitle(alias) === wanted);
+}
 
 export function resolveTaskRef(tasks: Task[], raw: string): TaskRef {
   const ref = cleanRef(raw);
   if (ref.length === 0 || tasks.length === 0) return missing();
 
   const exactId = tasks.find((task) => task.id.toLowerCase() === ref.toLowerCase());
-  if (exactId) return found(exactId);
+  if (exactId) return found(exactId, "id");
 
   // 短 id：至少 4 位十六进制，避免把「123」这种编号当 id 前缀。
   const compact = ref.replace(/[-{}]/g, "").toLowerCase();
@@ -92,14 +100,14 @@ export function resolveTaskRef(tasks: Task[], raw: string): TaskRef {
     const hits = tasks.filter((task) =>
       task.id.replace(/[-{}]/g, "").toLowerCase().startsWith(compact),
     );
-    if (hits.length === 1) return found(hits[0]);
+    if (hits.length === 1) return found(hits[0], "short-id");
     if (hits.length > 1) return { kind: "ambiguous", candidates: hits };
   }
 
   // 展示编号（1、1.2）：与回复里的清单编号一致。
   if (/^\d+(\.\d+)*$/.test(ref)) {
     const line = orderTaskLines(tasks).find((item) => item.ordinal === ref);
-    if (line) return found(line.task);
+    if (line) return found(line.task, "ordinal");
   }
 
   const wanted = normalizeTitle(ref);
@@ -107,8 +115,13 @@ export function resolveTaskRef(tasks: Task[], raw: string): TaskRef {
 
   // 归一后完全一致（含同义词归一，例如「买马铃薯」→「买土豆」）。
   const sameTitle = tasks.filter((task) => normalizeTitle(task.title) === wanted);
-  if (sameTitle.length === 1) return found(sameTitle[0]);
+  if (sameTitle.length === 1) return found(sameTitle[0], "title");
   if (sameTitle.length > 1) return { kind: "ambiguous", candidates: sameTitle };
+
+  // 学来的别名：用户之前确认过的说法，比相似度更可信。
+  const aliased = tasks.filter((task) => aliasMatches(task, wanted));
+  if (aliased.length === 1) return found(aliased[0], "alias");
+  if (aliased.length > 1) return { kind: "ambiguous", candidates: aliased };
 
   const scored = tasks
     .map((task) => ({ task, score: scoreTitle(normalizeTitle(task.title), wanted) }))
@@ -117,7 +130,9 @@ export function resolveTaskRef(tasks: Task[], raw: string): TaskRef {
 
   if (strong.length === 1) {
     const runnerUp = scored.find((entry) => entry.task.id !== strong[0].task.id)?.score ?? 0;
-    if (strong[0].score - runnerUp >= margin || runnerUp < weakScore) return found(strong[0].task);
+    if (strong[0].score - runnerUp >= margin || runnerUp < weakScore) {
+      return found(strong[0].task, "similar");
+    }
     return {
       kind: "ambiguous",
       candidates: [
