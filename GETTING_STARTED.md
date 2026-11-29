@@ -21,16 +21,22 @@ npm run dev
 
 ## 代码入口
 
-| 文件                                         | 用途                                       |
-| -------------------------------------------- | ------------------------------------------ |
-| [src/App.tsx](src/App.tsx)                   | 聊天界面，发送当前页面的对话历史并显示回复 |
-| [server/index.ts](server/index.ts)           | 接入智能体与任务存储，启动服务             |
-| [server/agent.ts](server/agent.ts)           | 候选人实现入口，接收消息数组，返回回复文本 |
-| [server/model.ts](server/model.ts)           | 服务端 DeepSeek 客户端与模型配置           |
-| [server/tasks.ts](server/tasks.ts)           | 任务 API 的输入校验和 HTTP 响应            |
-| [server/app.ts](server/app.ts)               | 接收对话历史，调用智能体并挂载任务 API     |
-| [server/task-store.ts](server/task-store.ts) | 读写本地 JSON 任务清单                     |
-| [server/openapi.yaml](server/openapi.yaml)   | 任务请求和响应的完整定义                   |
+| 文件                                           | 用途                                                       |
+| ---------------------------------------------- | ---------------------------------------------------------- |
+| [src/App.tsx](src/App.tsx)                     | 聊天界面，发送当前页面的对话历史并显示回复                 |
+| [src/TaskPanel.tsx](src/TaskPanel.tsx)         | 右侧清单面板：按待处理优先排序，可直接勾选完成             |
+| [shared/task.ts](shared/task.ts)               | 任务模型与展示规则，服务端和前端共用排序、日期与清单格式   |
+| [server/index.ts](server/index.ts)             | 接入智能体与任务存储，启动服务                             |
+| [server/agent.ts](server/agent.ts)             | 智能体主循环：注入清单快照、执行工具调用、组装回复         |
+| [server/prompt.ts](server/prompt.ts)           | 系统提示词：今天的日期、当前清单、工具说明与工作原则       |
+| [server/agent-tools.ts](server/agent-tools.ts) | 五个工具的 JSON Schema 与执行器（增删改查、校验、级联）    |
+| [server/task-ref.ts](server/task-ref.ts)       | 把「用户/模型说的那条任务」解析成具体任务，歧义则反问      |
+| [server/synonyms.ts](server/synonyms.ts)       | 任务名的同义说法与口头语归一，让「买马铃薯」对上「买土豆」 |
+| [server/model.ts](server/model.ts)             | 服务端 DeepSeek 客户端与模型配置（懒加载）                 |
+| [server/tasks.ts](server/tasks.ts)             | 任务 API 的输入校验和 HTTP 响应                            |
+| [server/app.ts](server/app.ts)                 | 接收对话历史，调用智能体并挂载任务 API                     |
+| [server/task-store.ts](server/task-store.ts)   | 读写本地 JSON 任务清单（含原子批量修改与子任务级联）       |
+| [server/openapi.yaml](server/openapi.yaml)     | 任务请求和响应的完整定义                                   |
 
 ## 手动验证接口
 
@@ -42,14 +48,16 @@ curl -sS http://127.0.0.1:3000/api/chat \
   -d '{"messages":[{"role":"user","content":"你好"}]}'
 ```
 
-初始响应为 `{"reply":"你好，欢迎使用小明智能体"}`。后续请求可在 `messages` 中按顺序传入之前的用户消息和小明的回复，再追加最新的用户消息。
+配好 `DEEPSEEK_API_KEY` 后，回复是模型根据清单真正执行工具调用的结果（例如「好的，已记下「买牛奶」。」），并在末尾附带最新清单；响应形如 `{"reply":"...","tasks":[...]}`，`tasks` 是这次回复之后的最新清单，网页右侧面板直接用它渲染。没有配置密钥时，聊天接口会返回一句提示，任务 API 仍然可用。
 
-创建一条任务，然后检查列表。
+后续请求可在 `messages` 中按顺序传入之前的用户消息和小明的回复，再追加最新的用户消息。
+
+创建一条任务，然后检查列表。任务还支持可选的 `priority`（high/medium/low）、`effort`（small/medium/large）、`dueDate`（YYYY-MM-DD）和 `parentId`（子任务，只支持一层）。
 
 ```sh
 curl -sS http://127.0.0.1:3000/api/tasks \
   -H 'Content-Type: application/json' \
-  -d '{"title":"买牛奶"}'
+  -d '{"title":"买牛奶","priority":"high","dueDate":"2026-03-05"}'
 curl -sS http://127.0.0.1:3000/api/tasks
 ```
 

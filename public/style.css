@@ -57,6 +57,12 @@ main {
   flex: 1;
   min-height: 0;
   display: flex;
+  flex-direction: row;
+}
+.chat {
+  flex: 1;
+  min-width: 0;
+  display: flex;
   flex-direction: column;
 }
 .scroll {
@@ -196,4 +202,122 @@ textarea {
 .error {
   color: #95271e;
   margin: 0 0 8px;
+}
+
+/* 右侧清单面板：按「待处理优先」排好序，勾选直接改状态。 */
+.panel {
+  width: 300px;
+  flex: none;
+  padding: 18px 14px 28px;
+  background: white;
+  border-left: 1px solid #e3e6ed;
+  overflow-y: auto;
+}
+.panel-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+.panel-head h2 {
+  margin: 0;
+  font-size: 15px;
+  letter-spacing: -0.01em;
+}
+.panel-head span {
+  font-size: 12px;
+  color: #637086;
+}
+.panel-empty {
+  font-size: 13px;
+  line-height: 1.65;
+  color: #7b879b;
+}
+.panel-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 1px;
+}
+.panel-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 7px 8px;
+  border-radius: 10px;
+}
+.panel-row:hover {
+  background: #f4f6fb;
+}
+.panel-check {
+  border: 0;
+  background: transparent;
+  font-size: 16px;
+  line-height: 1.35;
+  padding: 0;
+  color: #3452b3;
+}
+.panel-check:disabled {
+  cursor: default;
+  opacity: 0.5;
+}
+.panel-main {
+  flex: 1;
+  min-width: 0;
+  display: grid;
+  gap: 4px;
+}
+.panel-title {
+  font-size: 13.5px;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+.panel-row.done .panel-title {
+  color: #97a1b2;
+  text-decoration: line-through;
+}
+.panel-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+.badge {
+  font-style: normal;
+  font-size: 11px;
+  line-height: 1;
+  padding: 3px 6px;
+  border-radius: 6px;
+  background: #eef1f7;
+  color: #4b5769;
+}
+.badge.high {
+  background: #fdecec;
+  color: #a12f27;
+}
+.badge.medium {
+  background: #fdf3e2;
+  color: #8a5c13;
+}
+.badge.due {
+  background: #eaf0ff;
+  color: #2947a8;
+}
+.badge.overdue {
+  background: #fdecec;
+  color: #a12f27;
+}
+.panel-ordinal {
+  font-size: 11px;
+  color: #a6b0c0;
+}
+@media (max-width: 900px) {
+  main {
+    flex-direction: column;
+  }
+  /* 窄屏放不下两栏：清单仍然会出现在每条回复的末尾。 */
+  .panel {
+    display: none;
+  }
 }
